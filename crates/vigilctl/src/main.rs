@@ -6,7 +6,7 @@ use tokio::{
     net::UnixStream,
     time::timeout,
 };
-use vigil_core::{Request, Response, Status, duration, markup};
+use vigil_core::{Request, Response, duration};
 async fn request(path: &PathBuf, r: Request) -> Result<Response, String> {
     timeout(Duration::from_secs(95), async {
         let mut stream = UnixStream::connect(path)
@@ -45,63 +45,6 @@ fn terminal_label(text: &str) -> String {
     escaped
 }
 
-fn label(s: &Status) -> String {
-    if let Some(caffeine) = &s.caffeine {
-        caffeine.remaining_seconds.map_or_else(
-            || "Keep awake".into(),
-            |n| format!("Keep awake — {} min", n.div_ceil(60)),
-        )
-    } else if let Some(reason) = s.inhibitors.first() {
-        format!("Paused: {}", reason.reason)
-    } else {
-        "Automatic".into()
-    }
-}
-fn heading(s: &Status) -> String {
-    format!(
-        "Vigil — {}{}",
-        label(s),
-        if s.dry_run { " (dry-run)" } else { "" }
-    )
-}
-fn tooltip_details(s: &Status) -> String {
-    let title_reason = s.caffeine.is_none().then(|| s.inhibitors.first()).flatten();
-    let mut lines = Vec::new();
-    for inhibitor in &s.inhibitors {
-        if inhibitor.id == "caffeine"
-            || title_reason.is_some_and(|first| first.reason == inhibitor.reason)
-            || lines.contains(&inhibitor.reason)
-        {
-            continue;
-        }
-        lines.push(inhibitor.reason.clone());
-    }
-    lines.extend(
-        s.health
-            .iter()
-            .map(|(backend, error)| format!("{backend}: {error}")),
-    );
-    markup(&lines.join("\n"))
-}
-fn tooltip(s: &Status) -> String {
-    let title = markup(&heading(s));
-    let details = tooltip_details(s);
-    if details.is_empty() {
-        title
-    } else {
-        format!("{title}\n{details}")
-    }
-}
-fn waybar(s: &Status) -> serde_json::Value {
-    let (icon, class) = if s.caffeine.is_some() {
-        ("", "manual")
-    } else if !s.inhibitors.is_empty() {
-        ("", "inhibited")
-    } else {
-        ("", "automatic")
-    };
-    serde_json::json!({"text":icon,"class":class,"tooltip":tooltip(s)})
-}
 #[tokio::main]
 async fn main() {
     if let Err(e) = start().await {
@@ -121,7 +64,7 @@ async fn start() -> Result<(), String> {
     }
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "vigilctl [--socket PATH] COMMAND\n\nstatus [--json]\nexplain display|lock|suspend\nwaybar [--watch]\ntray\nkeep-awake [DURATION]\nautomatic\ntoggle\nreload\nlock\nsuspend\nwake\n\nDurations: 30s, 20m, 1h, 1d. Keep-awake replaces the current caffeine override.\nOmitted duration lasts until toggled off, automatic, or daemon restart.\nExplicit lock/suspend bypass activity inhibitors; suspend requires confirmed lock."
+            "vigilctl [--socket PATH] COMMAND\n\nstatus [--json]\nexplain display|lock|suspend\ntray\nkeep-awake [DURATION]\nautomatic\ntoggle\nreload\nlock\nsuspend\nwake\n\nDurations: 30s, 20m, 1h, 1d. Keep-awake replaces the current caffeine override.\nOmitted duration lasts until toggled off, automatic, or daemon restart.\nExplicit lock/suspend bypass activity inhibitors; suspend requires confirmed lock."
         );
         return Ok(());
     }
@@ -133,14 +76,18 @@ async fn start() -> Result<(), String> {
         .first()
         .map(String::as_str)
         .ok_or("a command is required; see --help")?;
+    let socket_path = || match socket {
+        Some(path) => Ok(path),
+        None => std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .map(|path| path.join("vigil/control.sock"))
+            .ok_or("XDG_RUNTIME_DIR is required"),
+    };
+    if args == ["tray"] {
+        return tray::run(socket_path()?).await;
+    }
     let request_kind = match cmd {
-        "status" | "waybar"
-            if args.len() == 1
-                || args.len() == 2
-                    && args[1] == if cmd == "status" { "--json" } else { "--watch" } =>
-        {
-            Request::Status
-        }
+        "status" if args.len() == 1 || args.len() == 2 && args[1] == "--json" => Request::Status,
         "explain" if args.len() == 2 => Request::Explain {
             action: match args[1].as_str() {
                 "display" => vigil_core::Action::Display,
@@ -149,7 +96,6 @@ async fn start() -> Result<(), String> {
                 _ => return Err("explain requires display, lock, or suspend".into()),
             },
         },
-        "tray" if args.len() == 1 => Request::Status,
         "automatic" if args.len() == 1 => Request::Automatic,
         "lock" if args.len() == 1 => Request::Lock,
         "suspend" if args.len() == 1 => Request::Suspend,
@@ -161,90 +107,55 @@ async fn start() -> Result<(), String> {
         },
         _ => return Err("unsupported command or arguments; see --help".into()),
     };
-    let path = match socket {
-        Some(path) => path,
-        None => {
-            PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is required")?)
-                .join("vigil/control.sock")
-        }
-    };
-    if cmd == "tray" {
-        return tray::run(path).await;
-    }
-    let watcher = if cmd == "waybar" && args.len() == 2 {
-        Some(watcher::Executable::current()?)
-    } else {
-        None
-    };
-    loop {
-        if watcher.as_ref().is_some_and(watcher::Executable::replaced) {
-            return Ok(());
-        }
-        let response = request(&path, request_kind.clone()).await;
-        if cmd == "waybar" {
-            match response {
-                Ok(r) => println!("{}", waybar(&r.status.ok_or("missing status")?)),
-                Err(e) => println!(
-                    "{}",
-                    serde_json::json!({"text":"","class":"error","tooltip":markup(&format!("Vigil unavailable: {e}"))})
-                ),
-            };
-            if args.len() == 2 {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                continue;
-            }
-            return Ok(());
-        }
-        let response = response?;
-        if cmd == "status" {
-            let s = response.status.ok_or("missing status")?;
-            if args.len() == 2 {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?
-                );
-            } else {
-                println!(
-                    "Vigil{} — idle {}s",
-                    if s.dry_run { " (dry-run)" } else { "" },
-                    s.idle_seconds
-                );
-                for i in &s.inhibitors {
-                    println!(
-                        "  {}: {} [{:?}]",
-                        terminal_label(&i.id),
-                        terminal_label(&i.reason),
-                        i.scope
-                    );
-                }
-                if let Some(caffeine) = &s.caffeine {
-                    println!(
-                        "  Keep awake: {}",
-                        caffeine.remaining_seconds.map_or_else(
-                            || "until disabled or restarted".into(),
-                            |n| format!("{n}s remaining")
-                        )
-                    );
-                }
-                for t in &s.timers {
-                    println!(
-                        "  {:?}: enabled={} inhibited={} completed={} remaining={}s",
-                        t.action, t.enabled, t.blocked, t.completed, t.remaining_seconds
-                    );
-                }
-                for (k, v) in s.health {
-                    println!("  Warning: {}: {}", terminal_label(&k), terminal_label(&v));
-                }
-            }
-        } else if cmd == "explain" {
-            for line in response.message.split('\n') {
-                println!("{}", terminal_label(line));
-            }
+    let response = request(&socket_path()?, request_kind).await?;
+    if cmd == "status" {
+        let s = response.status.ok_or("missing status")?;
+        if args.len() == 2 {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?
+            );
         } else {
-            println!("{}", terminal_label(&response.message));
+            println!(
+                "Vigil{} — idle {}s",
+                if s.dry_run { " (dry-run)" } else { "" },
+                s.idle_seconds
+            );
+            for i in &s.inhibitors {
+                println!(
+                    "  {}: {} [{:?}]",
+                    terminal_label(&i.id),
+                    terminal_label(&i.reason),
+                    i.scope
+                );
+            }
+            if let Some(caffeine) = &s.caffeine {
+                println!(
+                    "  Keep awake: {}",
+                    caffeine.remaining_seconds.map_or_else(
+                        || "until disabled or restarted".into(),
+                        |n| format!("{n}s remaining")
+                    )
+                );
+            }
+            for t in &s.timers {
+                println!(
+                    "  {:?}: enabled={} inhibited={} completed={} remaining={}s",
+                    t.action, t.enabled, t.blocked, t.completed, t.remaining_seconds
+                );
+            }
+            for (k, v) in s.health {
+                println!("  Warning: {}: {}", terminal_label(&k), terminal_label(&v));
+            }
         }
-        return Ok(());
+    } else if cmd == "explain" {
+        for line in response.message.split('\n') {
+            println!("{}", terminal_label(line));
+        }
+    } else {
+        println!("{}", terminal_label(&response.message));
     }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -255,38 +166,5 @@ mod tests {
             terminal_label("Música\x1b]0;title\x07\n"),
             "Música\\u{1b}]0;title\\u{7}\\n"
         );
-    }
-
-    pub(super) fn status() -> Status {
-        Status {
-            idle_hint: None,
-            dry_run: false,
-            idle_seconds: 0,
-            inhibitors: vec![],
-            timers: vec![],
-            health: Default::default(),
-            last_action: None,
-            caffeine: None,
-        }
-    }
-    #[test]
-    fn status_distinguishes_automatic_caffeine_and_application_pause() {
-        let mut s = status();
-        assert_eq!(waybar(&s)["class"], "automatic");
-        s.inhibitors.push(vigil_core::Inhibitor {
-            id: "media".into(),
-            reason: "Music <&>".into(),
-            scope: vigil_core::ACTIONS.to_vec(),
-        });
-        assert_eq!(label(&s), "Paused: Music <&>");
-        assert!(tooltip(&s).contains("Music &lt;&amp;&gt;"));
-        assert_eq!(waybar(&s)["class"], "inhibited");
-        s.caffeine = Some(vigil_core::CaffeineStatus {
-            remaining_seconds: Some(90),
-        });
-        assert_eq!(label(&s), "Keep awake — 2 min");
-        assert_eq!(waybar(&s)["class"], "manual");
-        s.health.insert("mpris".into(), "Disconnected <&>".into());
-        assert!(tooltip(&s).contains("Disconnected &lt;&amp;&gt;"));
     }
 }

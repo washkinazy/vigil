@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Exercise a separate dry-run instance against the current desktop session."""
 import json
-import select
-import shutil
 import os
 from pathlib import Path
 import subprocess
@@ -57,7 +55,6 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
         call("keep-awake", "1h")
         call("keep-awake", "2s")
         assert 0 < status()["caffeine"]["remaining_seconds"] <= 2
-        assert json.loads(call("waybar"))["class"] == "manual"
         time.sleep(3)
         assert status()["caffeine"] is None
         call("toggle")
@@ -88,28 +85,18 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
         for command in ("lock", "suspend"):
             call(command)
             assert status()["last_action"] == f"dry-run: would Action({command.title()})"
-        assert isinstance(json.loads(call("waybar"))["tooltip"], str)
+        help_text = subprocess.check_output([ctl[0], "--help"], text=True)
+        assert "tray" in help_text.splitlines()
+        assert "waybar" not in help_text
+        for args in [("waybar",), ("waybar", "--watch")]:
+            result = subprocess.run(ctl + list(args), capture_output=True, text=True, timeout=5)
+            assert result.returncode != 0 and "unsupported command" in result.stderr
         for args in [("unknown",), ("explain",), ("explain", "invalid"), ("release",), ("keep-awake", "--reason"), ("keep-awake", "--reason", "bad\nlabel"), ("keep-awake", "0"), ("keep-awake", "1h", "--scope", "bad")]:
             assert subprocess.run(ctl + list(args), capture_output=True).returncode != 0
-        # Simulate an RPM replacing the persistent watcher, without touching installed files.
-        watcher_path = Path(directory) / "vigilctl"
-        replacement = Path(directory) / "vigilctl.new"
-        shutil.copy2(root / "target/debug/vigilctl", watcher_path)
-        watcher = subprocess.Popen([str(watcher_path), "--socket", str(socket), "waybar", "--watch"], stdout=subprocess.PIPE, text=True)
-        try:
-            assert select.select([watcher.stdout], [], [], 10)[0], "watcher did not emit status"
-            json.loads(watcher.stdout.readline())
-            shutil.copy2(root / "target/debug/vigilctl", replacement)
-            os.replace(replacement, watcher_path)
-            assert watcher.wait(timeout=10) == 0
-        finally:
-            if watcher.poll() is None:
-                watcher.terminate()
-                watcher.wait(timeout=5)
         duplicate = subprocess.run(daemon.args, env=env, capture_output=True, text=True, timeout=5)
         assert duplicate.returncode != 0 and "already owns" in duplicate.stderr
     finally:
         daemon.terminate()
         daemon.wait(timeout=10)
     assert not socket.exists(), "socket must be cleaned on shutdown"
-print("Dry-run integration passed: control, caffeine replacement/expiry, actions, Waybar, errors, exclusive socket and shutdown.")
+print("Dry-run integration passed: control, caffeine replacement/expiry, actions, errors, exclusive socket and shutdown.")

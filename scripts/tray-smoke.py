@@ -2,6 +2,7 @@
 """Exercise the actual tray protocol on a private bus with a dry-run daemon."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -28,8 +29,10 @@ with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
     socket = path / "control.sock"
     args = [str(root / "target/debug/vigild"), "--dry-run", "--socket", str(socket), "--config", str(root / "config.example.toml")]
     ctl = [str(root / "target/debug/vigilctl"), "--socket", str(socket)]
+    tray_executable = path / "vigilctl"
+    shutil.copy2(ctl[0], tray_executable)
     daemon = subprocess.Popen(args)
-    tray = subprocess.Popen(ctl + ["tray"])
+    tray = None
     def status():
         return json.loads(subprocess.check_output(ctl + ["status", "--json"], text=True))
     def names():
@@ -38,6 +41,7 @@ with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
         out = subprocess.check_output(["busctl", "--user", "--json=short", "--", *args], text=True)
         return json.loads(out) if out.strip() else None
     try:
+        tray = subprocess.Popen([str(tray_executable), *ctl[1:], "tray"])
         name = wait_for(lambda: next(line.split()[0] for line in names().splitlines() if line.startswith("org.kde.StatusNotifierItem-")))
         def title():
             return bus("get-property", name, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Title")["data"]
@@ -91,10 +95,16 @@ with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
         wait_for(lambda: "Unavailable" not in title())
         assert status()["caffeine"] is None
         assert tray.poll() is None
+        # Simulate an atomic executable replacement without touching installed files.
+        replacement = path / "vigilctl.new"
+        shutil.copy2(ctl[0], replacement)
+        os.replace(replacement, tray_executable)
+        assert tray.wait(timeout=10) == 0
     finally:
-        tray.terminate()
-        tray.wait(timeout=5)
+        if tray is not None and tray.poll() is None:
+            tray.terminate()
+            tray.wait(timeout=5)
         if daemon.poll() is None:
             daemon.terminate()
             daemon.wait(timeout=5)
-print("Tray integration passed: activation, menu durations, shared caffeine state, disconnect/reconnect.")
+print("Tray integration passed: activation, menu durations, shared caffeine state, disconnect/reconnect, executable replacement.")
