@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/washkinazy/vigil/compare/v0.7.0...v0.7.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* refresh Rust dependencies and harden Vigil ([#23](https://github.com/washkinazy/vigil/issues/23)) ([dffc93d](https://github.com/washkinazy/vigil/commit/dffc93d70ef02b12cef2849130f97b2a94f0dfa8))
+
 ## [0.7.0](https://github.com/washkinazy/vigil/compare/v0.6.2...v0.7.0) (2026-11-08)
 
 
