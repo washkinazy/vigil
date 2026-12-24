@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/washkinazy/vigil/compare/v0.7.2...v0.8.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* remove the Waybar custom module ([#28](https://github.com/washkinazy/vigil/issues/28))
+
+### Features
+
+* remove the Waybar custom module ([#28](https://github.com/washkinazy/vigil/issues/28)) ([18543cb](https://github.com/washkinazy/vigil/commit/18543cbeefd16aebcbadfb243c4e630c7ebe6b41))
+
 ## [0.7.2](https://github.com/washkinazy/vigil/compare/v0.7.1...v0.7.2) (2026-12-24)
 
 
