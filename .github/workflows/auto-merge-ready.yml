@@ -1,0 +1,17 @@
+name: Auto-merge PR ready
+on:
+  pull_request:
+    branches: [main]
+    types: [ready_for_review]
+permissions: {}
+jobs:
+  ready:
+    if: >-
+      (github.event.pull_request.user.id == github.event.repository.owner.id ||
+       (github.event.pull_request.user.id == 49699333 &&
+        startsWith(github.event.pull_request.head.ref, 'dependabot/cargo/'))) &&
+      github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    steps:
+      - name: Signal that the PR is ready
+        run: 'true'

@@ -1,7 +1,7 @@
-name: Merge checked owner PRs
+name: Merge checked PRs
 on:
   workflow_run:
-    workflows: ["Check Vigil", "Owner PR ready"]
+    workflows: ["Check Vigil", "Auto-merge PR ready"]
     types: [completed]
 permissions:
   actions: read
@@ -16,7 +16,7 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.id == github.event.repository.id
     concurrency:
-      group: owner-auto-merge-${{ github.event.repository.id }}-${{ github.event.workflow_run.head_branch }}
+      group: checked-auto-merge-${{ github.event.repository.id }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
@@ -30,7 +30,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: python3 scripts/auto-merge-owner.py
+        run: python3 scripts/auto-merge-checked.py
       - name: Squash-merge the verified head
         if: steps.eligible.outputs.number != ''
         env:

@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: '/'
+    schedule:
+      interval: weekly
+      day: monday
+    allow:
+      - dependency-type: all
+    commit-message:
+      prefix: 'fix(deps)'
+    groups:
+      cargo-routine:
+        patterns: ['*']
+        update-types: [minor, patch]
+      cargo-security:
+        applies-to: security-updates
+        patterns: ['*']
+        update-types: [minor, patch]

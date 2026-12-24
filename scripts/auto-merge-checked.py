@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select a ready owner-authored PR only after its current checks pass."""
+"""Select a ready owner or Cargo Dependabot PR after its current checks pass."""
 
 import json
 import os
@@ -7,12 +7,14 @@ from pathlib import Path
 import subprocess
 
 RELEASE_BRANCH = "release-please--branches--main"
+DEPENDABOT_ID = 49699333
+DEPENDABOT_CARGO_BRANCH = "dependabot/cargo/"
 
 
 def event_head(event):
     run = event["workflow_run"]
     if (
-        run["name"] in {"Check Vigil", "Owner PR ready"}
+        run["name"] in {"Check Vigil", "Auto-merge PR ready"}
         and run["event"] == "pull_request"
         and run["conclusion"] == "success"
         and (run["head_repository"] or {}).get("id") == event["repository"]["id"]
@@ -21,16 +23,36 @@ def event_head(event):
     return None
 
 
+def cargo_dependabot(pr):
+    author = pr["user"] or {}
+    return (
+        author.get("id") == DEPENDABOT_ID
+        and author.get("type") == "Bot"
+        and pr["head"]["ref"].startswith(DEPENDABOT_CARGO_BRANCH)
+    )
+
+
 def eligible(pr, repo, branch, head):
+    owner_authored = (pr["user"] or {}).get("id") == repo["owner"]["id"]
     return (
         pr["state"] == "open"
         and not pr["draft"]
-        and (pr["user"] or {}).get("id") == repo["owner"]["id"]
+        and (owner_authored or cargo_dependabot(pr))
         and pr["base"]["ref"] == "main"
         and pr["base"]["repo"]["id"] == repo["id"]
-        and pr["head"]["ref"] == branch != RELEASE_BRANCH
+        and pr["head"]["ref"] == branch
+        and branch != RELEASE_BRANCH
         and pr["head"]["sha"] == head
         and (pr["head"]["repo"] or {}).get("id") == repo["id"]
+    )
+
+
+def only_cargo_files(view):
+    files = view["files"]
+    return 0 < len(files) == view["changedFiles"] and all(
+        file["changeType"] == "MODIFIED"
+        and (file["path"] == "Cargo.lock" or Path(file["path"]).name == "Cargo.toml")
+        for file in files
     )
 
 
@@ -88,13 +110,18 @@ def main():
         if not eligible(pr, repo, branch, head):
             continue
         number = pr["number"]
-        view = gh_json(
-            "pr", "view", str(number), "--json", "headRefOid,statusCheckRollup"
-        )
-        if checks_passed(view, head):
-            with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-                output.write(f"number={number}\nhead={head}\n")
-            return
+        dependabot = cargo_dependabot(pr)
+        fields = "headRefOid,statusCheckRollup"
+        if dependabot:
+            fields += ",changedFiles,files"
+        view = gh_json("pr", "view", str(number), "--json", fields)
+        if not checks_passed(view, head):
+            continue
+        if dependabot and not only_cargo_files(view):
+            continue
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+            output.write(f"number={number}\nhead={head}\n")
+        return
 
 
 if __name__ == "__main__":
