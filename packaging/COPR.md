@@ -11,11 +11,11 @@ Release Please maintains one release PR with the next version and changelog.
 The release workflow enables squash auto-merge only for the generated, same-repository
 release branch with the pending-release label, a version-only diff, and the
 repository owner as author. GitHub waits
-for the required `CI` check and an up-to-date branch before merging. Other PRs
-authored by the repository owner are squash-merged once ready, all checks have
-completed successfully, and the required `CI` check has passed on the current
-head. Skipped jobs are allowed when CI determines they do not apply. Other
-authors’ PRs require a manual merge. Merging the release PR creates `vX.Y.Z` and a GitHub release. The same Actions workflow
+for the required `CI` check and an up-to-date branch before merging. Owner-authored
+PRs and Cargo-only Dependabot PRs are squash-merged once ready and all applicable
+checks, including required `CI`, have passed on the current head. Other authors’
+PRs require a manual merge. Merging the release PR creates `vX.Y.Z` and a GitHub
+release. The same Actions workflow
 then submits that tag to `washkinazy/vigil` using `copr-cli buildscm` and `rpkg`.
 The RPM source URL uses the version tag too, so builds never fetch a moving main
 archive. The existing initial `0.1.0` build is the baseline; this configuration
@@ -40,7 +40,7 @@ does not republish or increment it on installation.
    branch ruleset. It requires PRs, resolved review threads, and the `CI` check
    from GitHub Actions; it prevents deletion and force pushes with no bypass actors.
    Use squash merges with Conventional Commit titles and require the CI
-   checks for every PR. Owner auto-merge uses the same repository-scoped token
+   checks for every PR. Checked auto-merge uses the same repository-scoped token
    so the squash merge triggers Release Please. Generated release PRs run version
    and release-config validation; their Fedora matrix is skipped only when the
    diff contains release metadata alone. CI-only and documentation-only PRs also
@@ -48,6 +48,15 @@ does not republish or increment it on installation.
    unrecognized changes run the full matrix. Workflow validation and CI-selection
    tests run on every PR, alongside release validation.
    Checks run on PRs and manual dispatch, not again on pushes to `main`.
+
+## Dependency updates
+
+Dependabot checks the root Cargo workspace every Monday, including transitive
+crates. It groups patch and minor updates and opens separate PRs for major
+updates. Enable Dependabot alerts and security updates in the repository’s
+security settings. Advisory-triggered fixes use their own group and can open
+between weekly checks. Both kinds of PR require full Rust CI, including RustSec.
+Their `fix(deps)` titles let merged updates enter the Release Please workflow.
 
 No per-release changes to COPR's Committish or spec settings are required.
 The submission passes all source settings each time:

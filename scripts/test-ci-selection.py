@@ -33,6 +33,7 @@ class SelectionTests(unittest.TestCase):
                     "scripts/release-only.py",
                     "scripts/test-ci-selection.py",
                     "scripts/auto-merge-owner.py",
+                    "scripts/auto-merge-checked.py",
                 ]
             )
         )
@@ -161,13 +162,13 @@ class ReleaseMergeTests(unittest.TestCase):
 
 
 
-class OwnerMergeTests(unittest.TestCase):
+class CheckedMergeTests(unittest.TestCase):
     def setUp(self):
-        owner_spec = importlib.util.spec_from_file_location(
-            "owner_merge", Path(__file__).with_name("auto-merge-owner.py")
+        merge_spec = importlib.util.spec_from_file_location(
+            "checked_merge", Path(__file__).with_name("auto-merge-checked.py")
         )
-        self.merge = importlib.util.module_from_spec(owner_spec)
-        owner_spec.loader.exec_module(self.merge)
+        self.merge = importlib.util.module_from_spec(merge_spec)
+        merge_spec.loader.exec_module(self.merge)
         self.repo = {"id": 12, "owner": {"id": 34, "login": "owner"}}
         self.pr = {
             "state": "open",
@@ -184,7 +185,7 @@ class OwnerMergeTests(unittest.TestCase):
             "conclusion": "SUCCESS",
         }
 
-    def test_only_ready_owner_pr_on_current_same_repository_head(self):
+    def test_ready_owner_pr_requires_current_same_repository_head(self):
         eligible = self.merge.eligible
         self.assertTrue(eligible(self.pr, self.repo, "feature", "checked"))
         for changed in [
@@ -209,6 +210,42 @@ class OwnerMergeTests(unittest.TestCase):
             )
         )
 
+    def test_dependabot_exception_requires_the_cargo_bot_branch(self):
+        bot = {"id": 49699333, "type": "Bot"}
+        branch = "dependabot/cargo/cargo-routine-abcdef0123"
+        pr = {**self.pr, "user": bot, "head": {**self.pr["head"], "ref": branch}}
+        self.assertTrue(self.merge.eligible(pr, self.repo, branch, "checked"))
+        for changed in [
+            {"user": {"id": 55, "type": "Bot"}},
+            {"user": {**bot, "type": "User"}},
+            {"draft": True},
+            {"head": {**pr["head"], "repo": {"id": 99}}},
+            {"head": {**pr["head"], "sha": "updated"}},
+            {"head": {**pr["head"], "ref": "dependabot/github_actions/checkout"}},
+        ]:
+            with self.subTest(changed=changed):
+                candidate = {**pr, **changed}
+                self.assertFalse(
+                    self.merge.eligible(candidate, self.repo, candidate["head"]["ref"], "checked")
+                )
+
+    def test_dependabot_changes_must_only_touch_cargo_files(self):
+        cargo_files = [
+            {"path": "Cargo.lock", "changeType": "MODIFIED"},
+            {"path": "Cargo.toml", "changeType": "MODIFIED"},
+            {"path": "crates/vigild/Cargo.toml", "changeType": "MODIFIED"},
+        ]
+        only_cargo = self.merge.only_cargo_files
+        self.assertTrue(only_cargo({"changedFiles": 3, "files": cargo_files}))
+        self.assertFalse(only_cargo({"changedFiles": 0, "files": []}))
+        self.assertFalse(only_cargo({"changedFiles": 4, "files": cargo_files}))
+        for file in (
+            {"path": ".github/workflows/check.yml", "changeType": "MODIFIED"},
+            {"path": "crates/other/Cargo.toml", "changeType": "RENAMED"},
+        ):
+            with self.subTest(file=file):
+                self.assertFalse(only_cargo({"changedFiles": 4, "files": [*cargo_files, file]}))
+
     def test_successful_same_repo_ci_and_ready_signal_select_head(self):
         run = {
             "name": "Check Vigil",
@@ -221,7 +258,7 @@ class OwnerMergeTests(unittest.TestCase):
         }
         event = {"repository": self.repo, "workflow_run": run}
         self.assertEqual(self.merge.event_head(event), ("feature", "checked"))
-        ready = {**event, "workflow_run": {**run, "name": "Owner PR ready"}}
+        ready = {**event, "workflow_run": {**run, "name": "Auto-merge PR ready"}}
         self.assertEqual(self.merge.event_head(ready), ("feature", "checked"))
         for changes in [
             {"name": "Another workflow"},
@@ -241,7 +278,7 @@ class OwnerMergeTests(unittest.TestCase):
         self.assertTrue(passed(view, "checked"))
         self.assertFalse(passed(view, "updated"))
         self.assertFalse(passed({**view, "statusCheckRollup": []}, "checked"))
-        ready = {**self.ci, "workflowName": "Owner PR ready", "name": "ready"}
+        ready = {**self.ci, "workflowName": "Auto-merge PR ready", "name": "ready"}
         self.assertFalse(passed({**view, "statusCheckRollup": [ready]}, "checked"))
         self.assertFalse(
             passed({**view, "statusCheckRollup": [{**self.ci, "conclusion": "SKIPPED"}]}, "checked")

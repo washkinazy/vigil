@@ -74,7 +74,8 @@ def requires_build(base, head, release_pr=False):
         "scripts/release-only.py",
         "scripts/test-ci-selection.py",
         "scripts/auto-merge-release.py",
-        "scripts/auto-merge-owner.py",
+        "scripts/auto-merge-owner.py",  # Previous path, to classify the rename.
+        "scripts/auto-merge-checked.py",
         "scripts/check-version.py",
         "scripts/test-release.cjs",
         "release-please-config.json",
