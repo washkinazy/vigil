@@ -9,7 +9,8 @@ for proposals and `config.example.toml` for supported settings.
 - Keep service code here, system installation in the Fedora setup repository,
   and user preferences/session startup in chezmoi.
 - Do not edit other repositories unless the task calls for integration changes.
-- Preserve unrelated working-tree changes. Do not commit or publish unless asked.
+- Preserve unrelated working-tree changes. Complete the PR workflow for finished
+  changes unless the user asks to keep them local.
 - Do not select a license or claim compatibility with untested compositors.
 
 ## Repository map
@@ -36,13 +37,15 @@ for proposals and `config.example.toml` for supported settings.
    final audit to separate agents where available. Fix findings, rerun affected
    checks, and review the fixes. Keep handoffs, audit findings, and validation
    outcomes in chat.
-4. When publishing is authorized, open a draft PR targeting `main` with the
-   change summary and validation results. Use a Conventional Commit title.
-   Release Please handles release version changes in its generated PR.
-5. When merging is authorized, wait for the required `CI` check and confirm
-   it passed for the reviewed PR head. If the head changes, verify the updated
-   revision and wait for fresh checks. Use a head-commit guard with CLI merges.
-   Merge through GitHub and verify the resulting state on `main`.
+4. For completed changes, push the feature branch and open a draft PR targeting
+   `main` with the change summary and validation results. Use a Conventional
+   Commit title. Release Please handles version changes in its generated PR.
+5. Monitor the required `CI` check and any other required checks for the reviewed
+   PR head. Diagnose failures, fix the branch, and verify the updated head. If
+   `main` advances, update the branch and rerun validation as needed. Once the
+   current head passes, mark the PR ready and squash-merge through GitHub. Use
+   a head-commit guard with CLI merges. Sync local `main` and verify the merge
+   and version files.
 
 ## Architecture and implementation
 
