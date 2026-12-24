@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2](https://github.com/washkinazy/vigil/compare/v0.7.1...v0.7.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* use COPR defaults and make status read-only ([#25](https://github.com/washkinazy/vigil/issues/25)) ([f67839c](https://github.com/washkinazy/vigil/commit/f67839cb904fd628025817d8432ed9b2e02bfa80))
+
 ## [0.7.1](https://github.com/washkinazy/vigil/compare/v0.7.0...v0.7.1) (2026-12-24)
 
 
