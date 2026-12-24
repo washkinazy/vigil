@@ -2,7 +2,7 @@
 use crate::Event;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
-use zbus::{Connection, Proxy, zvariant::OwnedObjectPath};
+use zbus::{Connection, OwnedObjectPath, Proxy};
 
 trait Backend {
     async fn set(&mut self, idle: bool) -> Result<(), String>;
@@ -16,7 +16,6 @@ impl Backend for Logind {
         let result = async {
             if self.connection.is_none() {
                 let c = zbus::connection::Builder::system()
-                    .map_err(|e| e.to_string())?
                     .method_timeout(Duration::from_secs(2))
                     .build()
                     .await

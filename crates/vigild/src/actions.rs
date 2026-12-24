@@ -1,35 +1,98 @@
-use std::time::Duration;
+use std::{ffi::OsStr, process::Stdio, time::Duration};
 use tokio::{
+    io::{self, AsyncRead, AsyncReadExt},
     process::Command,
     time::{Instant, sleep, timeout},
 };
 use vigil_core::Commands;
 
-pub async fn output(argv: &[String], seconds: u64) -> Result<String, String> {
-    let (exe, args) = argv.split_first().ok_or("empty command")?;
-    let mut cmd = Command::new(exe);
-    cmd.args(args).kill_on_drop(true);
-    let out = timeout(Duration::from_secs(seconds), cmd.output())
+async fn read_output(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, String> {
+    const LIMIT: u64 = 65_536;
+    let mut bytes = Vec::new();
+    stream
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
         .await
-        .map_err(|_| format!("{exe}: timed out"))?
-        .map_err(|e| format!("{exe}: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("subprocess output exceeds 64 KiB".into());
+    }
+    Ok(bytes)
+}
+
+async fn read_diagnostics(mut stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    (&mut stream)
+        .take(65_536)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    if io::copy(&mut stream, &mut io::sink())
+        .await
+        .map_err(|e| e.to_string())?
+        > 0
+    {
+        bytes.extend_from_slice(b" [stderr truncated]");
+    }
+    Ok(bytes)
+}
+
+async fn command(
+    argv: &[impl AsRef<OsStr>],
+    seconds: u64,
+    capture_stdout: bool,
+) -> Result<Vec<u8>, String> {
+    let (exe, args) = argv.split_first().ok_or("empty command")?;
+    let exe = exe.as_ref();
+    let name = exe.to_string_lossy();
+    let stdout = if capture_stdout {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let (status, stdout, stderr) = timeout(Duration::from_secs(seconds), async {
+        let mut child = Command::new(exe)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take().ok_or("stderr unavailable")?;
+        tokio::try_join!(
+            async { child.wait().await.map_err(|e| e.to_string()) },
+            async {
+                match stdout {
+                    Some(stdout) => read_output(stdout).await,
+                    None => Ok(Vec::new()),
+                }
+            },
+            read_diagnostics(stderr),
+        )
+    })
+    .await
+    .map_err(|_| format!("{name}: timed out"))?
+    .map_err(|e| format!("{name}: {e}"))?;
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
         let detail = stderr.trim();
         return Err(if detail.is_empty() {
-            format!("{exe}: {}", out.status)
+            format!("{name}: {status}")
         } else {
-            format!("{exe}: {}: {detail}", out.status)
+            format!("{name}: {status}: {detail}")
         });
     }
-    String::from_utf8(out.stdout).map_err(|e| e.to_string())
+    Ok(stdout)
 }
-pub async fn run(args: &[&str], seconds: u64) -> Result<String, String> {
-    output(
-        &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-        seconds,
-    )
-    .await
+
+pub async fn execute(argv: &[impl AsRef<OsStr>], seconds: u64) -> Result<(), String> {
+    command(argv, seconds, false).await.map(|_| ())
+}
+
+async fn run(args: &[&str], seconds: u64) -> Result<String, String> {
+    String::from_utf8(command(args, seconds, true).await?).map_err(|e| e.to_string())
 }
 
 pub async fn lock(c: &Commands, limit: u64) -> Result<(), String> {
@@ -48,7 +111,7 @@ pub async fn lock(c: &Commands, limit: u64) -> Result<(), String> {
     if kind.trim() != "notify" {
         return Err("locker must use Type=notify to confirm lock completion".into());
     }
-    run(
+    execute(
         &["systemctl", "--user", "start", "--no-block", &c.lock_unit],
         2,
     )
@@ -93,6 +156,16 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, "sh: exit status: 7: failure detail");
+        let error = run(&["head", "-c", "65537", "/dev/zero"], 1)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "head: subprocess output exceeds 64 KiB");
+        execute(&["head", "-c", "65537", "/dev/zero"], 1)
+            .await
+            .unwrap();
+        execute(&["sh", "-c", "head -c 65537 /dev/zero >&2"], 1)
+            .await
+            .unwrap();
         assert!(
             run(&["sleep", "5"], 1)
                 .await

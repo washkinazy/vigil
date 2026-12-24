@@ -6,10 +6,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 use vigil_core::{ACTIONS, Config, Inhibitor};
-use zbus::{
-    Connection, Proxy,
-    zvariant::{OwnedFd, OwnedObjectPath},
-};
+use zbus::{Connection, OwnedFd, OwnedObjectPath, Proxy};
 
 async fn manager(c: &Connection) -> Result<Proxy<'_>, String> {
     Proxy::new(
