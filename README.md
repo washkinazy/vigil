@@ -10,6 +10,30 @@ Requires Niri with `ext-idle-notify` v2, systemd/logind, PipeWire's `pw-dump`, a
 a locker service using `Type=notify` to confirm the session is locked. The default
 locker is `wm-lock.service`.
 
+### Fedora COPR
+
+Install Vigil from [washkinazy/vigil](https://copr.fedorainfracloud.org/coprs/washkinazy/vigil/):
+
+```sh
+sudo dnf copr enable washkinazy/vigil
+sudo dnf install vigil
+```
+
+The RPM installs the user services and an example configuration under
+`/usr/share/doc/vigil/`. Vigil uses built-in defaults on a fresh installation.
+To customize them, create `${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.toml`
+using [config.example.toml](config.example.toml) as a reference, then run
+`vigild --check-config`. An explicitly supplied `--config` file must exist.
+Removing the standard config and running `vigilctl reload` restores the built-in
+defaults.
+
+Upgrade with `sudo dnf upgrade vigil`. If switching from a source install, check
+`systemctl --user cat vigil.service` and `command -v vigild`. Remove the old
+Vigil user unit overrides and binaries if they shadow the RPM, and keep your
+configuration. Run `systemctl --user daemon-reload` after removing overrides.
+
+### From source
+
 Build with Rust (edition 2024) and `just`:
 
 ```sh
@@ -21,11 +45,15 @@ vigild --check-config
 This installs to `~/.local/bin` and creates `~/.config/vigil/config.toml` if
 missing. Edit it using [config.example.toml](config.example.toml) as a reference.
 Installation preserves existing configuration and does not start services.
+
+### Start the service
+
 After upgrading, run `systemctl --user restart vigil.service`; restart the tray
 with `systemctl --user try-restart vigil-tray.service` if it is running.
 
-After testing with `just smoke`, stop your previous idle manager and audio
-inhibitor, then start Vigil:
+For a source build, use `just smoke` to test against the current desktop in
+dry-run mode. When you're ready to switch, stop your previous idle manager and
+audio inhibitor, then start Vigil:
 
 ```sh
 systemctl --user start vigil.service

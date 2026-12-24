@@ -31,7 +31,7 @@ pub enum Event {
 }
 struct Runtime {
     c: Config,
-    config_file: PathBuf,
+    config_file: ConfigFile,
     config_tx: watch::Sender<(u64, Config)>,
     revision: u64,
     dry: bool,
@@ -44,6 +44,7 @@ struct Runtime {
     sleeping: bool,
     blanked: bool,
     caffeine: Caffeine,
+    inhibitors_observed_at: u64,
     pending: Option<Pending>,
     cycle: u64,
     wake_retry_at: u64,
@@ -54,7 +55,7 @@ struct Runtime {
     idle_hint_tx: watch::Sender<Option<bool>>,
 }
 impl Runtime {
-    fn inhibitors(&mut self, now: u64) -> Vec<Inhibitor> {
+    fn inhibitors(&self, now: u64) -> Vec<Inhibitor> {
         let mut list = self.sensors.clone();
         if self.input_idle && !self.effective_idle {
             list.push(Inhibitor {
@@ -79,20 +80,30 @@ impl Runtime {
         }
         list
     }
-    fn status(&mut self, now: u64) -> Status {
+    fn observe_inhibitors(&mut self, now: u64) {
         let inhibitors = self.inhibitors(now);
-        let timers = self.policy.timers(now, &self.c, &inhibitors);
+        self.policy.observe_inhibitors(now, &self.c, &inhibitors);
+        self.inhibitors_observed_at = now;
+    }
+
+    fn status(&self, now: u64) -> Status {
+        // Report caffeine at the same observation as its effect on the timers.
+        let observed_at = self.inhibitors_observed_at;
+        let mut caffeine = self.caffeine.status(observed_at);
+        if let Some(remaining) = caffeine.as_mut().and_then(|s| s.remaining_seconds.as_mut()) {
+            *remaining = remaining.saturating_sub(now.saturating_sub(observed_at));
+        }
         let mut health = self.health.clone();
         health.extend(self.sensor_health.clone());
         Status {
             idle_hint: self.idle_hint,
             dry_run: self.dry,
             idle_seconds: self.policy.elapsed(now),
-            inhibitors,
-            timers,
+            inhibitors: self.inhibitors(observed_at),
+            timers: self.policy.timers(now, &self.c),
             health,
             last_action: self.last_action.clone(),
-            caffeine: self.caffeine.status(now),
+            caffeine,
         }
     }
     fn begin(&mut self, work: Work, automatic: bool, reply: Option<oneshot::Sender<Response>>) {
@@ -119,10 +130,10 @@ impl Runtime {
             task,
         });
     }
-    fn eligible(&mut self, action: Action, now: u64) -> bool {
+    fn eligible(&self, action: Action, now: u64) -> bool {
         self.input_idle
             && !self.sleeping
-            && self.status(now).timers.iter().any(|t| {
+            && self.policy.timers(now, &self.c).iter().any(|t| {
                 t.action == action
                     && t.enabled
                     && !t.blocked
@@ -223,6 +234,30 @@ fn config_path() -> PathBuf {
         })
         .join("vigil/config.toml")
 }
+
+struct ConfigFile {
+    path: PathBuf,
+    required: bool,
+}
+
+impl ConfigFile {
+    fn load(&self) -> Result<Option<Config>, String> {
+        let describe = |error: &dyn std::fmt::Display| format!("{}: {error}", self.path.display());
+        match std::fs::read_to_string(&self.path) {
+            Ok(text) => Config::parse(&text).map(Some).map_err(|e| describe(&e)),
+            Err(e) if !self.required && e.kind() == ErrorKind::NotFound => {
+                // A dangling config symlink represents a missing user file, not a fresh install.
+                match std::fs::symlink_metadata(&self.path) {
+                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(describe(&e)),
+                    Ok(_) => Err(describe(&e)),
+                }
+            }
+            Err(e) => Err(describe(&e)),
+        }
+    }
+}
+
 fn socket_path() -> Result<PathBuf, String> {
     Ok(
         PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is required")?)
@@ -331,7 +366,7 @@ async fn main() {
 async fn start() -> Result<(), String> {
     let mut dry = false;
     let mut check = false;
-    let mut path = config_path();
+    let mut config_path_arg = None;
     let mut socket = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -348,7 +383,11 @@ async fn start() -> Result<(), String> {
             }
             "--dry-run" => dry = true,
             "--check-config" => check = true,
-            "--config" => path = PathBuf::from(args.next().ok_or("--config requires a path")?),
+            "--config" => {
+                config_path_arg = Some(PathBuf::from(
+                    args.next().ok_or("--config requires a path")?,
+                ))
+            }
             "--socket" => {
                 socket = Some(PathBuf::from(
                     args.next().ok_or("--socket requires a path")?,
@@ -357,14 +396,23 @@ async fn start() -> Result<(), String> {
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
-    let c = Config::parse(
-        &std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?,
-    )?;
+    let config_file = ConfigFile {
+        required: config_path_arg.is_some(),
+        path: config_path_arg.unwrap_or_else(config_path),
+    };
+    let loaded = config_file.load()?;
     if check {
-        println!("Configuration valid: {}", path.display());
+        if loaded.is_some() {
+            println!("Configuration valid: {}", config_file.path.display());
+        } else {
+            println!(
+                "Using built-in defaults ({} is absent)",
+                config_file.path.display()
+            );
+        }
         return Ok(());
     }
-    let config_file = path;
+    let c = loaded.unwrap_or_default();
     let path = match socket {
         Some(p) => p,
         None => socket_path()?,
@@ -394,6 +442,7 @@ async fn start() -> Result<(), String> {
         sleeping: false,
         blanked: false,
         caffeine: Caffeine::default(),
+        inhibitors_observed_at: 0,
         pending: None,
         cycle: 0,
         wake_retry_at: 0,
@@ -403,6 +452,7 @@ async fn start() -> Result<(), String> {
         idle_hint: None,
         idle_hint_tx,
     };
+    r.observe_inhibitors(0);
     wayland::start(tx.clone());
     logind::start(tx.clone(), config_rx.clone(), dry);
     observers::start(tx.clone(), config_rx);
@@ -456,7 +506,7 @@ impl Runtime {
             self.cycle += 1;
         }
     }
-    fn explain(&mut self, action: Action, now: u64) -> String {
+    fn explain(&self, action: Action, now: u64) -> String {
         let status = self.status(now);
         let Some(timer) = status.timers.iter().find(|t| t.action == action) else {
             return format!("{action:?}: timer unavailable");
@@ -515,8 +565,7 @@ impl Runtime {
             Request::Status => Ok("status".into()),
             Request::Explain { action } => Ok(self.explain(action, now)),
             Request::Reload => {
-                let text = std::fs::read_to_string(&self.config_file).map_err(|e| e.to_string())?;
-                let next = Config::parse(&text)?;
+                let next = self.config_file.load()?.unwrap_or_default();
                 if self.pending.is_some() || self.blanked {
                     return Err(
                         "Wait for the current action or wake displays before reloading".into(),
@@ -533,14 +582,17 @@ impl Runtime {
                     "Refreshing after configuration reload".into(),
                 );
                 self.config_tx.send_replace((self.revision, self.c.clone()));
+                self.observe_inhibitors(now);
                 Ok("Configuration reloaded; idle timers reset, keep-awake preserved".into())
             }
             Request::KeepAwake { seconds } => {
                 self.caffeine.set(now, seconds)?;
+                self.observe_inhibitors(now);
                 Ok("Keep awake enabled".into())
             }
             Request::Toggle => {
                 self.caffeine.toggle(now);
+                self.observe_inhibitors(now);
                 Ok(if self.caffeine.status(now).is_some() {
                     "Keep awake enabled"
                 } else {
@@ -550,6 +602,7 @@ impl Runtime {
             }
             Request::Automatic => {
                 self.caffeine.clear();
+                self.observe_inhibitors(now);
                 Ok("Automatic idle handling".into())
             }
             Request::Lock | Request::Suspend | Request::Wake => {
@@ -621,8 +674,10 @@ impl Runtime {
                     message: result.unwrap_or_else(|e| e),
                     status: Some(status),
                 });
+                return;
             }
         }
+        self.observe_inhibitors(now);
     }
     fn update_idle_hint(&mut self, now: u64) {
         let inhibited = !self.inhibitors(now).is_empty();
@@ -650,8 +705,8 @@ impl Runtime {
         if !self.input_idle {
             self.policy.activity(now);
         }
+        self.observe_inhibitors(now);
         self.update_idle_hint(now);
-        let status = self.status(now);
         if self.sleeping {
             return;
         }
@@ -663,11 +718,11 @@ impl Runtime {
             self.begin(Work::Action(Action::Lock), false, None);
             return;
         }
+        let timers = self.policy.timers(now, &self.c);
         if self.wake_requested
             || (self.blanked
                 && (!self.input_idle
-                    || status
-                        .timers
+                    || timers
                         .iter()
                         .any(|t| t.action == Action::Display && t.blocked)))
         {
@@ -676,8 +731,7 @@ impl Runtime {
             }
             return;
         }
-        if let Some(timer) = status
-            .timers
+        if let Some(timer) = timers
             .iter()
             .find(|t| t.enabled && !t.blocked && !t.completed && t.remaining_seconds == 0)
         {
@@ -718,7 +772,10 @@ mod tests {
     fn runtime() -> Runtime {
         Runtime {
             c: Config::default(),
-            config_file: PathBuf::new(),
+            config_file: ConfigFile {
+                path: PathBuf::new(),
+                required: true,
+            },
             config_tx: watch::channel((0, Config::default())).0,
             revision: 0,
             dry: true,
@@ -731,6 +788,7 @@ mod tests {
             sleeping: false,
             blanked: false,
             caffeine: Caffeine::default(),
+            inhibitors_observed_at: 0,
             pending: None,
             cycle: 0,
             wake_retry_at: 0,
@@ -759,22 +817,62 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.status(2010).caffeine.unwrap().remaining_seconds, Some(25));
-        r.sensors.push(Inhibitor {
+        let audio = Inhibitor {
             id: "audio".into(),
             reason: "Playback".into(),
             scope: ACTIONS.to_vec(),
-        });
+        };
+        r.event(Event::Sensors(0, vec![audio], BTreeMap::new()), 2010)
+            .await;
+        r.tick(2035).await;
         assert!(r.status(2035).caffeine.is_none());
         assert!(r.status(2035).timers.iter().all(|t| t.blocked));
         r.control(Request::Automatic, 2036).await.unwrap();
         assert_eq!(r.status(2036).inhibitors.len(), 1);
-        r.sensors.clear();
+        r.event(Event::Sensors(0, vec![], BTreeMap::new()), 2037)
+            .await;
         let status = r.status(2037);
         assert_eq!(status.timers[0].remaining_seconds, 900);
         assert_eq!(status.timers[2].remaining_seconds, 1800);
         r.tick(2037).await;
         assert!(r.pending.is_none());
     }
+    #[tokio::test]
+    async fn status_polling_does_not_change_inhibitor_release_timing() {
+        for poll in [false, true] {
+            let mut r = runtime();
+            let audio = Inhibitor {
+                id: "audio".into(),
+                reason: "Playback".into(),
+                scope: vec![Action::Suspend],
+            };
+            r.event(Event::Sensors(0, vec![audio], BTreeMap::new()), 2000)
+                .await;
+            if poll {
+                assert!(r.status(2001).timers[2].blocked);
+            }
+            // Both observations arrive before the next timer tick.
+            r.event(Event::Sensors(0, vec![], BTreeMap::new()), 2001)
+                .await;
+            assert_eq!(r.status(2002).timers[2].remaining_seconds, 1799);
+            r.control(Request::KeepAwake { seconds: Some(3) }, 2002)
+                .await
+                .unwrap();
+            if poll {
+                let (reply, response) = oneshot::channel();
+                r.event(Event::Control(Request::Status, reply), 2005).await;
+                let status = response.await.unwrap().status.unwrap();
+                assert!(status.caffeine.is_some());
+                assert!(status.timers[2].blocked);
+            }
+            r.tick(2005).await;
+            let status = r.status(2007);
+            assert!(status.caffeine.is_none());
+            assert!(!status.timers[2].blocked);
+            assert_eq!(status.timers[2].remaining_seconds, 1798);
+        }
+    }
+
     #[tokio::test]
     async fn slow_lock_keeps_control_responsive_and_input_cancels_auto_suspend() {
         let mut r = runtime();
@@ -838,7 +936,9 @@ mod tests {
     #[tokio::test]
     async fn suspend_requires_lock_completion_and_explicit_request_bypasses_caffeine() {
         let mut r = runtime();
-        r.caffeine.set(0, None).unwrap();
+        r.control(Request::KeepAwake { seconds: None }, 0)
+            .await
+            .unwrap();
         let (reply, response) = oneshot::channel();
         r.event(Event::Control(Request::Suspend, reply), 2000).await;
         assert!(matches!(
@@ -895,10 +995,12 @@ mod tests {
     #[tokio::test]
     async fn reload_preserves_caffeine_rejects_invalid_config_and_stale_observations() {
         let mut r = runtime();
-        r.config_file =
+        r.config_file.path =
             std::env::temp_dir().join(format!("vigil-reload-{}.toml", std::process::id()));
-        r.caffeine.set(0, None).unwrap();
-        std::fs::write(&r.config_file, "[timeouts]\nlock_seconds = 42").unwrap();
+        r.control(Request::KeepAwake { seconds: None }, 0)
+            .await
+            .unwrap();
+        std::fs::write(&r.config_file.path, "[timeouts]\nlock_seconds = 42").unwrap();
         r.control(Request::Reload, 2000).await.unwrap();
         assert_eq!(r.c.timeouts.lock_seconds, 42);
         assert!(r.status(2000).caffeine.is_some());
@@ -908,10 +1010,19 @@ mod tests {
         r.event(Event::Sensors(1, vec![], BTreeMap::new()), 2002)
             .await;
         assert!(!r.health.contains_key("sensors"));
-        std::fs::write(&r.config_file, "typo = true").unwrap();
+        std::fs::write(&r.config_file.path, "typo = true").unwrap();
         assert!(r.control(Request::Reload, 2003).await.is_err());
         assert_eq!(r.c.timeouts.lock_seconds, 42);
         assert!(r.explain(Action::Lock, 2003).contains("inhibited"));
-        std::fs::remove_file(&r.config_file).unwrap();
+        std::fs::remove_file(&r.config_file.path).unwrap();
+        assert!(r.control(Request::Reload, 2004).await.is_err());
+        assert_eq!(r.c.timeouts.lock_seconds, 42);
+        r.config_file.required = false;
+        r.control(Request::Reload, 2005).await.unwrap();
+        assert_eq!(
+            r.c.timeouts.lock_seconds,
+            Config::default().timeouts.lock_seconds
+        );
+        assert!(r.status(2005).caffeine.is_some());
     }
 }

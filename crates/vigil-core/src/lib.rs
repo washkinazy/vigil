@@ -223,20 +223,25 @@ impl Policy {
     pub fn elapsed(&self, now: u64) -> u64 {
         now.saturating_sub(self.last_activity)
     }
-    pub fn timers(&mut self, now: u64, c: &Config, inhibitors: &[Inhibitor]) -> Vec<Timer> {
+    pub fn observe_inhibitors(&mut self, now: u64, c: &Config, inhibitors: &[Inhibitor]) {
+        for (&action, state) in &mut self.states {
+            let blocked = inhibitors.iter().any(|i| i.scope.contains(&action));
+            if state.blocked && !blocked {
+                state.not_before = now.saturating_add(c.timeout(action));
+                state.delay = None;
+            }
+            if blocked {
+                state.completed = false;
+            }
+            state.blocked = blocked;
+        }
+    }
+
+    pub fn timers(&self, now: u64, c: &Config) -> Vec<Timer> {
         ACTIONS
             .into_iter()
             .map(|a| {
-                let s = self.states.get_mut(&a).expect("all action states exist");
-                let blocked = inhibitors.iter().any(|i| i.scope.contains(&a));
-                if s.blocked && !blocked {
-                    s.not_before = now.saturating_add(c.timeout(a));
-                    s.delay = None;
-                }
-                if blocked {
-                    s.completed = false;
-                }
-                s.blocked = blocked;
+                let s = &self.states[&a];
                 let deadline = self
                     .last_activity
                     .saturating_add(c.timeout(a))
@@ -244,7 +249,7 @@ impl Policy {
                 Timer {
                     action: a,
                     enabled: c.timeout(a) > 0,
-                    blocked,
+                    blocked: s.blocked,
                     completed: s.completed,
                     remaining_seconds: deadline.saturating_sub(now),
                     delay: if s.not_before > now
@@ -378,12 +383,12 @@ mod tests {
     fn timeouts_and_activity() {
         let c = Config::default();
         let mut p = Policy::new(100);
-        assert!(!due(&p.timers(999, &c, &[])[0]));
-        assert!(due(&p.timers(1000, &c, &[])[0]));
+        assert!(!due(&p.timers(999, &c)[0]));
+        assert!(due(&p.timers(1000, &c)[0]));
         p.complete(Action::Display);
-        assert!(!due(&p.timers(1001, &c, &[])[0]));
+        assert!(!due(&p.timers(1001, &c)[0]));
         p.activity(1002);
-        assert_eq!(p.timers(1002, &c, &[])[0].remaining_seconds, 900);
+        assert_eq!(p.timers(1002, &c)[0].remaining_seconds, 900);
     }
     #[test]
     fn overlapping_inhibitors_restart_only_released_timers() {
@@ -391,28 +396,32 @@ mod tests {
         let mut p = Policy::new(0);
         let a = blocker("audio", vec![Action::Suspend]);
         let b = blocker("manual", ACTIONS.to_vec());
-        assert!(p.timers(2000, &c, &[a.clone(), b])[2].blocked);
-        assert!(p.timers(2001, &c, &[a])[2].blocked);
-        assert_eq!(p.timers(2002, &c, &[])[2].remaining_seconds, 1800);
-        assert!(!due(&p.timers(3801, &c, &[])[2]));
-        assert!(due(&p.timers(3802, &c, &[])[2]));
+        p.observe_inhibitors(2000, &c, &[a.clone(), b]);
+        assert!(p.timers(2000, &c)[2].blocked);
+        p.observe_inhibitors(2001, &c, &[a]);
+        assert!(p.timers(2001, &c)[2].blocked);
+        p.observe_inhibitors(2002, &c, &[]);
+        assert_eq!(p.timers(2002, &c)[2].remaining_seconds, 1800);
+        assert!(!due(&p.timers(3801, &c)[2]));
+        assert!(due(&p.timers(3802, &c)[2]));
     }
     #[test]
     fn action_scopes_and_failures() {
         let c = Config::default();
         let mut p = Policy::new(0);
-        let t = p.timers(2000, &c, &[blocker("audio", vec![Action::Suspend])]);
+        p.observe_inhibitors(2000, &c, &[blocker("audio", vec![Action::Suspend])]);
+        let t = p.timers(2000, &c);
         assert!(due(&t[0]) && due(&t[1]) && !due(&t[2]));
         p.failed(Action::Lock, 2000, &c);
-        assert_eq!(p.timers(2001, &c, &[])[1].remaining_seconds, 29);
+        assert_eq!(p.timers(2001, &c)[1].remaining_seconds, 29);
     }
     #[test]
     fn disabled_and_clock_regression() {
         let mut c = Config::default();
         c.timeouts.display_seconds = 0;
-        let mut p = Policy::new(100);
+        let p = Policy::new(100);
         assert_eq!(p.elapsed(1), 0);
-        assert!(!due(&p.timers(9999, &c, &[])[0]));
+        assert!(!due(&p.timers(9999, &c)[0]));
     }
     #[test]
     fn strict_config_and_duration() {
