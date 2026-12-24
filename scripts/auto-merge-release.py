@@ -14,10 +14,11 @@ selection = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(selection)
 
 
-def eligible(pr, repo):
+def eligible(pr, repo, owner_id):
     return (
         pr["state"] == "open"
         and not pr["draft"]
+        and (pr["user"] or {}).get("id") == owner_id
         and pr["base"]["ref"] == "main"
         and pr["head"]["ref"] == "release-please--branches--main"
         and pr["head"]["repo"] is not None
@@ -28,6 +29,7 @@ def eligible(pr, repo):
 
 def main():
     repo = os.environ["GH_REPO"]
+    owner_id = int(os.environ["GH_REPO_OWNER_ID"])
     prs = json.loads(
         subprocess.check_output(
             [
@@ -47,7 +49,7 @@ def main():
         )
     )
     for pr in prs:
-        if not eligible(pr, repo):
+        if not eligible(pr, repo, owner_id):
             continue
         base, head = pr["base"]["sha"], pr["head"]["sha"]
         subprocess.run(["git", "fetch", "origin", base, head], check=True)

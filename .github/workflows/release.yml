@@ -32,6 +32,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          GH_REPO_OWNER_ID: ${{ github.event.repository.owner.id }}
         run: python3 scripts/auto-merge-release.py
   copr:
     needs: release

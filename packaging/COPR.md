@@ -9,9 +9,13 @@ Merge ordinary PRs using Conventional Commit squash titles:
 
 Release Please maintains one release PR with the next version and changelog.
 The release workflow enables squash auto-merge only for the generated, same-repository
-release branch with the pending-release label and a version-only diff. GitHub waits
+release branch with the pending-release label, a version-only diff, and the
+repository owner as author. GitHub waits
 for the required `CI` check and an up-to-date branch before merging. Other PRs
-remain manually merged. Merging the release PR creates `vX.Y.Z` and a GitHub release. The same Actions workflow
+authored by the repository owner are squash-merged once ready, all checks have
+completed successfully, and the required `CI` check has passed on the current
+head. Skipped jobs are allowed when CI determines they do not apply. Other
+authors’ PRs require a manual merge. Merging the release PR creates `vX.Y.Z` and a GitHub release. The same Actions workflow
 then submits that tag to `washkinazy/vigil` using `copr-cli buildscm` and `rpkg`.
 The RPM source URL uses the version tag too, so builds never fetch a moving main
 archive. The existing initial `0.1.0` build is the baseline; this configuration
@@ -35,9 +39,9 @@ does not republish or increment it on installation.
 3. Enable repository auto-merge and apply `.github/main-ruleset.json` as a GitHub
    branch ruleset. It requires PRs, resolved review threads, and the `CI` check
    from GitHub Actions; it prevents deletion and force pushes with no bypass actors.
-   No second-person approval is required for this single-maintainer repository;
-   manually merging ordinary PRs is the approval step. Use squash merges with Conventional Commit titles,
-   and require the CI checks before merging PRs. Generated release PRs run version
+   Use squash merges with Conventional Commit titles and require the CI
+   checks for every PR. Owner auto-merge uses the same repository-scoped token
+   so the squash merge triggers Release Please. Generated release PRs run version
    and release-config validation; their Fedora matrix is skipped only when the
    diff contains release metadata alone. CI-only and documentation-only PRs also
    skip the Fedora matrix. Rust, dependency, packaging, build/install script, and

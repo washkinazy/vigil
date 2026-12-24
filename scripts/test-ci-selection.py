@@ -32,6 +32,7 @@ class SelectionTests(unittest.TestCase):
                     "packaging/COPR.md",
                     "scripts/release-only.py",
                     "scripts/test-ci-selection.py",
+                    "scripts/auto-merge-owner.py",
                 ]
             )
         )
@@ -94,6 +95,7 @@ class ReleaseMergeTests(unittest.TestCase):
         pr = {
             "state": "open",
             "draft": False,
+            "user": {"id": 34},
             "base": {"ref": "main"},
             "head": {
                 "ref": "release-please--branches--main",
@@ -101,10 +103,11 @@ class ReleaseMergeTests(unittest.TestCase):
             },
             "labels": [{"name": "autorelease: pending"}],
         }
-        self.assertTrue(module.eligible(pr, "owner/repo"))
+        self.assertTrue(module.eligible(pr, "owner/repo", 34))
         for key, value in [
             ("state", "closed"),
             ("draft", True),
+            ("user", {"id": 35}),
             ("labels", []),
             ("base", {"ref": "other"}),
             ("head", {"ref": "feature", "repo": {"full_name": "owner/repo"}}),
@@ -118,7 +121,7 @@ class ReleaseMergeTests(unittest.TestCase):
         ]:
             changed = copy.deepcopy(pr)
             changed[key] = value
-            self.assertFalse(module.eligible(changed, "owner/repo"))
+            self.assertFalse(module.eligible(changed, "owner/repo", 34))
 
     def test_required_ci_rejects_failed_cancelled_or_missing_checks(self):
         import os
@@ -155,6 +158,113 @@ class ReleaseMergeTests(unittest.TestCase):
             for value in ["failure", "cancelled", "skipped", ""]:
                 self.assertFalse(passes({**env, key: value}))
         self.assertFalse(passes({**env, "BUILD_REQUIRED": ""}))
+
+
+
+class OwnerMergeTests(unittest.TestCase):
+    def setUp(self):
+        owner_spec = importlib.util.spec_from_file_location(
+            "owner_merge", Path(__file__).with_name("auto-merge-owner.py")
+        )
+        self.merge = importlib.util.module_from_spec(owner_spec)
+        owner_spec.loader.exec_module(self.merge)
+        self.repo = {"id": 12, "owner": {"id": 34, "login": "owner"}}
+        self.pr = {
+            "state": "open",
+            "draft": False,
+            "user": {"id": 34, "login": "owner"},
+            "base": {"ref": "main", "repo": self.repo},
+            "head": {"ref": "feature", "repo": self.repo, "sha": "checked"},
+        }
+        self.ci = {
+            "__typename": "CheckRun",
+            "workflowName": "Check Vigil",
+            "name": "CI",
+            "status": "COMPLETED",
+            "conclusion": "SUCCESS",
+        }
+
+    def test_only_ready_owner_pr_on_current_same_repository_head(self):
+        eligible = self.merge.eligible
+        self.assertTrue(eligible(self.pr, self.repo, "feature", "checked"))
+        for changed in [
+            {"state": "closed"},
+            {"draft": True},
+            {"user": {"id": 35, "login": "owner"}},
+            {"user": None},
+            {"base": {**self.pr["base"], "ref": "other"}},
+            {"head": {**self.pr["head"], "repo": {"id": 99}}},
+            {"head": {**self.pr["head"], "repo": None}},
+            {"head": {**self.pr["head"], "sha": "updated"}},
+        ]:
+            with self.subTest(changed=changed):
+                self.assertFalse(eligible({**self.pr, **changed}, self.repo, "feature", "checked"))
+        release = self.merge.RELEASE_BRANCH
+        self.assertFalse(
+            eligible(
+                {**self.pr, "head": {**self.pr["head"], "ref": release}},
+                self.repo,
+                release,
+                "checked",
+            )
+        )
+
+    def test_successful_same_repo_pr_ci_and_ready_event_select_head(self):
+        run = {
+            "event": "pull_request",
+            "conclusion": "success",
+            "head_repository": self.repo,
+            "head_branch": "feature",
+            "head_sha": "checked",
+            "pull_requests": [],
+        }
+        event = {"repository": self.repo, "workflow_run": run}
+        self.assertEqual(self.merge.event_head(event, "workflow_run"), ("feature", "checked"))
+        for changes in [
+            {"event": "workflow_dispatch"},
+            {"conclusion": "failure"},
+            {"conclusion": "cancelled"},
+            {"head_repository": {"id": 98}},
+        ]:
+            with self.subTest(changes=changes):
+                self.assertIsNone(
+                    self.merge.event_head(
+                        {**event, "workflow_run": {**run, **changes}}, "workflow_run"
+                    )
+                )
+        ready = {
+            "repository": self.repo,
+            "pull_request": self.pr,
+            "action": "ready_for_review",
+        }
+        self.assertEqual(
+            self.merge.event_head(ready, "pull_request_target"), ("feature", "checked")
+        )
+        self.assertIsNone(
+            self.merge.event_head(
+                {**ready, "action": "converted_to_draft"}, "pull_request_target"
+            )
+        )
+
+    def test_requires_successful_ci_and_no_pending_or_failed_checks(self):
+        view = {"headRefOid": "checked", "statusCheckRollup": [self.ci]}
+        passed = self.merge.checks_passed
+        self.assertTrue(passed(view, "checked"))
+        self.assertFalse(passed(view, "updated"))
+        self.assertFalse(passed({**view, "statusCheckRollup": []}, "checked"))
+        self.assertFalse(
+            passed({**view, "statusCheckRollup": [{**self.ci, "conclusion": "SKIPPED"}]}, "checked")
+        )
+        optional = {**self.ci, "name": "check", "conclusion": "SKIPPED"}
+        self.assertTrue(passed({**view, "statusCheckRollup": [self.ci, optional]}, "checked"))
+        for check in [
+            {**optional, "status": "IN_PROGRESS", "conclusion": ""},
+            {**optional, "conclusion": "FAILURE"},
+            {**optional, "conclusion": "CANCELLED"},
+            {"__typename": "StatusContext", "state": "PENDING"},
+        ]:
+            with self.subTest(check=check):
+                self.assertFalse(passed({**view, "statusCheckRollup": [self.ci, check]}, "checked"))
 
 
 if __name__ == "__main__":
