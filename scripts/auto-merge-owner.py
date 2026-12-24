@@ -9,20 +9,15 @@ import subprocess
 RELEASE_BRANCH = "release-please--branches--main"
 
 
-def event_head(event, name):
-    repo_id = event["repository"]["id"]
-    if name == "workflow_run":
-        run = event["workflow_run"]
-        if (
-            run["event"] == "pull_request"
-            and run["conclusion"] == "success"
-            and (run["head_repository"] or {}).get("id") == repo_id
-        ):
-            return run["head_branch"], run["head_sha"]
-    elif name == "pull_request_target" and event["action"] == "ready_for_review":
-        head = event["pull_request"]["head"]
-        if (head["repo"] or {}).get("id") == repo_id:
-            return head["ref"], head["sha"]
+def event_head(event):
+    run = event["workflow_run"]
+    if (
+        run["name"] in {"Check Vigil", "Owner PR ready"}
+        and run["event"] == "pull_request"
+        and run["conclusion"] == "success"
+        and (run["head_repository"] or {}).get("id") == event["repository"]["id"]
+    ):
+        return run["head_branch"], run["head_sha"]
     return None
 
 
@@ -67,7 +62,7 @@ def gh_json(*args):
 
 def main():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    candidate = event_head(event, os.environ["GITHUB_EVENT_NAME"])
+    candidate = event_head(event)
     if candidate is None:
         return
     branch, head = candidate

@@ -209,8 +209,9 @@ class OwnerMergeTests(unittest.TestCase):
             )
         )
 
-    def test_successful_same_repo_pr_ci_and_ready_event_select_head(self):
+    def test_successful_same_repo_ci_and_ready_signal_select_head(self):
         run = {
+            "name": "Check Vigil",
             "event": "pull_request",
             "conclusion": "success",
             "head_repository": self.repo,
@@ -219,8 +220,11 @@ class OwnerMergeTests(unittest.TestCase):
             "pull_requests": [],
         }
         event = {"repository": self.repo, "workflow_run": run}
-        self.assertEqual(self.merge.event_head(event, "workflow_run"), ("feature", "checked"))
+        self.assertEqual(self.merge.event_head(event), ("feature", "checked"))
+        ready = {**event, "workflow_run": {**run, "name": "Owner PR ready"}}
+        self.assertEqual(self.merge.event_head(ready), ("feature", "checked"))
         for changes in [
+            {"name": "Another workflow"},
             {"event": "workflow_dispatch"},
             {"conclusion": "failure"},
             {"conclusion": "cancelled"},
@@ -228,23 +232,8 @@ class OwnerMergeTests(unittest.TestCase):
         ]:
             with self.subTest(changes=changes):
                 self.assertIsNone(
-                    self.merge.event_head(
-                        {**event, "workflow_run": {**run, **changes}}, "workflow_run"
-                    )
+                    self.merge.event_head({**event, "workflow_run": {**run, **changes}})
                 )
-        ready = {
-            "repository": self.repo,
-            "pull_request": self.pr,
-            "action": "ready_for_review",
-        }
-        self.assertEqual(
-            self.merge.event_head(ready, "pull_request_target"), ("feature", "checked")
-        )
-        self.assertIsNone(
-            self.merge.event_head(
-                {**ready, "action": "converted_to_draft"}, "pull_request_target"
-            )
-        )
 
     def test_requires_successful_ci_and_no_pending_or_failed_checks(self):
         view = {"headRefOid": "checked", "statusCheckRollup": [self.ci]}
@@ -252,6 +241,8 @@ class OwnerMergeTests(unittest.TestCase):
         self.assertTrue(passed(view, "checked"))
         self.assertFalse(passed(view, "updated"))
         self.assertFalse(passed({**view, "statusCheckRollup": []}, "checked"))
+        ready = {**self.ci, "workflowName": "Owner PR ready", "name": "ready"}
+        self.assertFalse(passed({**view, "statusCheckRollup": [ready]}, "checked"))
         self.assertFalse(
             passed({**view, "statusCheckRollup": [{**self.ci, "conclusion": "SKIPPED"}]}, "checked")
         )
