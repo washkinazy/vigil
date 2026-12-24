@@ -7,9 +7,11 @@ on:
     branches: [main]
     types: [ready_for_review]
 permissions:
+  actions: read
+  checks: read
   contents: read
   pull-requests: read
-  checks: read
+  statuses: read
 jobs:
   merge:
     if: >-
