@@ -6,14 +6,15 @@ mod sensors;
 mod wayland;
 use std::{
     collections::BTreeMap,
-    os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt},
+    io::ErrorKind,
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
     path::PathBuf,
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::UnixListener,
-    sync::{mpsc, oneshot, watch},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    net::{UnixListener, UnixStream},
+    sync::{Semaphore, mpsc, oneshot, watch},
     time::{Instant, timeout},
 };
 use vigil_core::{ACTIONS, Action, Caffeine, Config, Inhibitor, Policy, Request, Response, Status};
@@ -102,16 +103,12 @@ impl Runtime {
                 return Ok(());
             }
             match work {
-                Work::Action(Action::Display) => {
-                    actions::output(&commands.display_off, 5).await.map(|_| ())
-                }
+                Work::Action(Action::Display) => actions::execute(&commands.display_off, 5).await,
                 Work::Action(Action::Lock) | Work::PrepareSuspend => {
                     actions::lock(&commands, commands.lock_timeout_seconds).await
                 }
-                Work::Action(Action::Suspend) => {
-                    actions::output(&commands.suspend, 10).await.map(|_| ())
-                }
-                Work::Wake => actions::output(&commands.display_on, 5).await.map(|_| ()),
+                Work::Action(Action::Suspend) => actions::execute(&commands.suspend, 10).await,
+                Work::Wake => actions::execute(&commands.display_on, 5).await,
             }
         });
         self.pending = Some(Pending {
@@ -233,87 +230,96 @@ fn socket_path() -> Result<PathBuf, String> {
     )
 }
 async fn serve(path: PathBuf, tx: mpsc::UnboundedSender<Event>) -> Result<(), String> {
+    let uid = rustix::process::geteuid().as_raw();
     let parent = path.parent().ok_or("socket needs a parent directory")?;
-    if parent.exists()
-        && std::fs::symlink_metadata(parent)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
-    {
-        return Err("socket directory must not be a symlink".into());
-    }
     if !parent.exists() {
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(parent)
-            .map_err(|e| e.to_string())?;
-    }
-    if std::fs::metadata(parent)
-        .map_err(|e| e.to_string())?
-        .permissions()
-        .mode()
-        & 0o077
-        != 0
-    {
-        return Err("socket parent must be a private directory (mode 0700)".into());
-    }
-    if path.exists() {
-        if !std::fs::symlink_metadata(&path)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_socket()
-        {
-            return Err("control path is not a socket".into());
+        match std::fs::DirBuilder::new().mode(0o700).create(parent) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", parent.display())),
         }
-        if tokio::net::UnixStream::connect(&path).await.is_ok() {
-            return Err("Vigil already owns this control socket".into());
+    }
+    let directory =
+        std::fs::symlink_metadata(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    if !directory.is_dir() || directory.uid() != uid || directory.mode() & 0o077 != 0 {
+        return Err(
+            "socket parent must be a non-symlink private directory owned by Vigil's user".into(),
+        );
+    }
+    match std::fs::symlink_metadata(&path) {
+        Ok(socket) if socket.file_type().is_socket() && socket.uid() == uid => {
+            match timeout(Duration::from_secs(1), UnixStream::connect(&path)).await {
+                Ok(Err(e)) if e.kind() == ErrorKind::ConnectionRefused => {
+                    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+                }
+                Ok(Ok(_)) => return Err("Vigil already owns this control socket".into()),
+                Ok(Err(e)) => return Err(format!("{}: {e}", path.display())),
+                Err(_) => return Err("control socket probe timed out".into()),
+            }
         }
-        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        Ok(_) => return Err("control path must be a socket owned by Vigil's user".into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", path.display())),
     }
     let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| e.to_string())?;
     tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
+        let clients = std::sync::Arc::new(Semaphore::new(32));
+        while let Ok((stream, _)) = listener.accept().await {
+            if !stream
+                .peer_cred()
+                .is_ok_and(|credentials| credentials.uid() == uid)
+            {
+                continue;
+            }
+            let Ok(permit) = clients.clone().try_acquire_owned() else {
+                continue;
             };
             let tx = tx.clone();
             tokio::spawn(async move {
-                let (reader, mut writer) = stream.into_split();
-                let mut reader = BufReader::new(reader.take(16_384));
-                let mut text = String::new();
-                if !matches!(
-                    timeout(Duration::from_secs(3), reader.read_line(&mut text)).await,
-                    Ok(Ok(_))
-                ) {
-                    return;
-                }
-                let response = match serde_json::from_str::<Request>(&text) {
-                    Ok(request) => {
-                        let (reply, receive) = oneshot::channel();
-                        if tx.send(Event::Control(request, reply)).is_err() {
-                            return;
-                        }
-                        match timeout(Duration::from_secs(90), receive).await {
-                            Ok(Ok(r)) => r,
-                            _ => return,
-                        }
-                    }
-                    Err(e) => Response {
-                        ok: false,
-                        message: format!("invalid request: {e}"),
-                        status: None,
-                    },
-                };
-                if let Ok(mut out) = serde_json::to_vec(&response) {
-                    out.push(b'\n');
-                    let _ = writer.write_all(&out).await;
-                }
+                let _permit = permit;
+                control_client(stream, &tx).await;
             });
         }
     });
     Ok(())
+}
+
+async fn control_client(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    tx: &mpsc::UnboundedSender<Event>,
+) {
+    let mut frame = Vec::new();
+    let mut reader = BufReader::new((&mut stream).take(16_384));
+    if !matches!(
+        timeout(Duration::from_secs(3), reader.read_until(b'\n', &mut frame)).await,
+        Ok(Ok(_))
+    ) || frame.last() != Some(&b'\n')
+    {
+        return;
+    }
+    let response = match serde_json::from_slice::<Request>(&frame) {
+        Ok(request) => {
+            let (reply, receive) = oneshot::channel();
+            if tx.send(Event::Control(request, reply)).is_err() {
+                return;
+            }
+            match timeout(Duration::from_secs(90), receive).await {
+                Ok(Ok(response)) => response,
+                _ => return,
+            }
+        }
+        Err(e) => Response {
+            ok: false,
+            message: format!("invalid request: {e}"),
+            status: None,
+        },
+    };
+    if let Ok(mut out) = serde_json::to_vec(&response) {
+        out.push(b'\n');
+        let _ = timeout(Duration::from_secs(2), stream.write_all(&out)).await;
+    }
 }
 #[tokio::main]
 async fn main() {
@@ -434,7 +440,7 @@ async fn start() -> Result<(), String> {
         r.blanked |= matches!(pending.work, Work::Action(Action::Display));
     }
     if r.blanked && !r.dry {
-        let _ = actions::output(&r.c.commands.display_on, 5).await;
+        let _ = actions::execute(&r.c.commands.display_on, 5).await;
     }
     drop(r.idle_hint_tx);
     let _ = idle_hint_task.await;
@@ -560,7 +566,7 @@ impl Runtime {
             Event::EffectiveIdle(idle) => self.effective_idle = idle,
             Event::Health(name, error) => {
                 if let Some(e) = error {
-                    eprintln!("{name}: {e}");
+                    eprintln!("{name}: {}", e.escape_default());
                     self.health.insert(name, e);
                 } else {
                     self.health.remove(&name);
@@ -688,6 +694,27 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn control_rejects_incomplete_and_oversized_frames() {
+        let mut oversized = serde_json::to_vec(&Request::Suspend).unwrap();
+        oversized.resize(16_384, b' ');
+        oversized.push(b'\n');
+        for frame in [serde_json::to_vec(&Request::Suspend).unwrap(), oversized] {
+            let (mut client, server) = tokio::io::duplex(frame.len());
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            client.write_all(&frame).await.unwrap();
+            client.shutdown().await.unwrap();
+
+            control_client(server, &tx).await;
+
+            assert!(matches!(
+                rx.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+        }
+    }
+
     fn runtime() -> Runtime {
         Runtime {
             c: Config::default(),

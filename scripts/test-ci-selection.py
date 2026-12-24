@@ -135,6 +135,7 @@ class ReleaseMergeTests(unittest.TestCase):
             **os.environ,
             "CLASSIFY": "success",
             "WORKFLOWS": "success",
+            "AUDIT": "success",
             "RELEASE": "success",
             "BUILD_REQUIRED": "true",
             "BUILD": "success",
@@ -150,7 +151,7 @@ class ReleaseMergeTests(unittest.TestCase):
 
         self.assertTrue(passes(env))
         self.assertTrue(passes({**env, "BUILD_REQUIRED": "false", "BUILD": "skipped"}))
-        for key in ["CLASSIFY", "WORKFLOWS", "RELEASE", "BUILD"]:
+        for key in ["CLASSIFY", "WORKFLOWS", "AUDIT", "RELEASE", "BUILD"]:
             for value in ["failure", "cancelled", "skipped", ""]:
                 self.assertFalse(passes({**env, key: value}))
         self.assertFalse(passes({**env, "BUILD_REQUIRED": ""}))

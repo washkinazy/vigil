@@ -20,6 +20,9 @@ async fn request(path: &PathBuf, r: Request) -> Result<Response, String> {
             .read_line(&mut line)
             .await
             .map_err(|e| e.to_string())?;
+        if !line.ends_with('\n') {
+            return Err("incomplete or oversized Vigil response".into());
+        }
         let response: Response = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         if !response.ok {
             return Err(response.message);
@@ -29,6 +32,19 @@ async fn request(path: &PathBuf, r: Request) -> Result<Response, String> {
     .await
     .map_err(|_| "Vigil did not respond within 95 seconds".to_string())?
 }
+
+fn terminal_label(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() {
+            escaped.extend(ch.escape_default());
+        } else {
+            escaped.push(ch);
+        }
+    }
+    escaped
+}
+
 fn label(s: &Status) -> String {
     if let Some(caffeine) = &s.caffeine {
         caffeine.remaining_seconds.map_or_else(
@@ -89,7 +105,7 @@ fn waybar(s: &Status) -> serde_json::Value {
 #[tokio::main]
 async fn main() {
     if let Err(e) = start().await {
-        eprintln!("vigilctl: {e}");
+        eprintln!("vigilctl: {}", terminal_label(&e));
         std::process::exit(1);
     }
 }
@@ -194,7 +210,12 @@ async fn start() -> Result<(), String> {
                     s.idle_seconds
                 );
                 for i in &s.inhibitors {
-                    println!("  {}: {} [{:?}]", i.id, i.reason, i.scope);
+                    println!(
+                        "  {}: {} [{:?}]",
+                        terminal_label(&i.id),
+                        terminal_label(&i.reason),
+                        i.scope
+                    );
                 }
                 if let Some(caffeine) = &s.caffeine {
                     println!(
@@ -212,11 +233,15 @@ async fn start() -> Result<(), String> {
                     );
                 }
                 for (k, v) in s.health {
-                    println!("  Warning: {k}: {v}");
+                    println!("  Warning: {}: {}", terminal_label(&k), terminal_label(&v));
                 }
             }
+        } else if cmd == "explain" {
+            for line in response.message.split('\n') {
+                println!("{}", terminal_label(line));
+            }
         } else {
-            println!("{}", response.message);
+            println!("{}", terminal_label(&response.message));
         }
         return Ok(());
     }
@@ -224,6 +249,14 @@ async fn start() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terminal_output_preserves_names_and_escapes_controls() {
+        assert_eq!(
+            terminal_label("Música\x1b]0;title\x07\n"),
+            "Música\\u{1b}]0;title\\u{7}\\n"
+        );
+    }
+
     pub(super) fn status() -> Status {
         Status {
             idle_hint: None,

@@ -48,6 +48,20 @@ jobs:
           echo "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Audit Cargo.lock with RustSec
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
+          curl --fail --silent --show-error --location "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$archive" -o "$archive"
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $archive" | sha256sum --check
+          tar -xzf "$archive" "${archive%.tgz}/cargo-audit"
+          "${archive%.tgz}/cargo-audit" audit --file "$GITHUB_WORKSPACE/Cargo.lock" --deny unsound --deny yanked
   check:
     needs: classify
     if: needs.classify.outputs.build == 'true'
@@ -93,19 +107,21 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [classify, workflow-validation, check, release-config]
+    needs: [classify, workflow-validation, dependency-audit, check, release-config]
     runs-on: ubuntu-latest
     steps:
       - name: Require all applicable checks
         env:
           CLASSIFY: ${{ needs.classify.result }}
           WORKFLOWS: ${{ needs.workflow-validation.result }}
+          AUDIT: ${{ needs.dependency-audit.result }}
           RELEASE: ${{ needs.release-config.result }}
           BUILD_REQUIRED: ${{ needs.classify.outputs.build }}
           BUILD: ${{ needs.check.result }}
         run: |
           test "$CLASSIFY" = success
           test "$WORKFLOWS" = success
+          test "$AUDIT" = success
           test "$RELEASE" = success
           if [ "$BUILD_REQUIRED" = true ]; then
             test "$BUILD" = success

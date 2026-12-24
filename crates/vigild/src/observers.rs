@@ -177,7 +177,6 @@ async fn pipewire(tx: &Sender, c: &ActivityConfig) -> Result<(), String> {
 
 async fn session_bus() -> Result<Connection, String> {
     zbus::connection::Builder::session()
-        .map_err(|e| e.to_string())?
         .method_timeout(Duration::from_secs(3))
         .build()
         .await
@@ -185,7 +184,7 @@ async fn session_bus() -> Result<Connection, String> {
 }
 type MediaProperties = (
     String,
-    std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+    std::collections::HashMap<String, zbus::OwnedVariant>,
     Vec<String>,
 );
 
@@ -236,15 +235,14 @@ async fn mpris_on_bus(tx: &Sender, c: &ActivityConfig, bus: Connection) -> Resul
     let properties = MatchRule::builder()
         .msg_type(Type::Signal)
         .interface("org.freedesktop.DBus.Properties")
-        .map_err(|e| e.to_string())?
         .member("PropertiesChanged")
-        .map_err(|e| e.to_string())?
         .path("/org/mpris/MediaPlayer2")
-        .map_err(|e| e.to_string())?
-        .build();
-    let mut properties = MessageStream::for_match_rule(properties, &bus, Some(64))
-        .await
+        .build()
         .map_err(|e| e.to_string())?;
+    let mut properties =
+        MessageStream::for_match_rule(properties, &bus, std::num::NonZero::new(64))
+            .await
+            .map_err(|e| e.to_string())?;
     let dbus = zbus::fdo::DBusProxy::new(&bus)
         .await
         .map_err(|e| e.to_string())?;
@@ -467,7 +465,6 @@ async fn niri(tx: &Sender, c: &ActivityConfig) -> Result<(), String> {
 }
 async fn external(tx: &Sender, c: &ActivityConfig) -> Result<(), String> {
     let bus = zbus::connection::Builder::system()
-        .map_err(|e| e.to_string())?
         .method_timeout(Duration::from_secs(3))
         .build()
         .await
@@ -555,34 +552,27 @@ mod tests {
             .unwrap();
         let address = address.trim();
         let service = zbus::connection::Builder::address(address)
-            .unwrap()
             .name("org.mpris.MediaPlayer2.VigilTest")
-            .unwrap()
             .serve_at(
                 "/org/mpris/MediaPlayer2",
                 Player {
                     status: "Playing".into(),
                 },
             )
-            .unwrap()
             .build()
             .await
             .unwrap();
         let broken_reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let broken = zbus::connection::Builder::address(address)
-            .unwrap()
             .name("org.mpris.MediaPlayer2.Broken")
-            .unwrap()
             .serve_at(
                 "/org/mpris/MediaPlayer2",
                 BrokenPlayer(broken_reads.clone()),
             )
-            .unwrap()
             .build()
             .await
             .unwrap();
         let client = zbus::connection::Builder::address(address)
-            .unwrap()
             .build()
             .await
             .unwrap();
@@ -637,7 +627,7 @@ mod tests {
                 "PropertiesChanged",
                 &(
                     "org.mpris.MediaPlayer2.Player",
-                    std::collections::HashMap::<String, zbus::zvariant::OwnedValue>::new(),
+                    std::collections::HashMap::<String, zbus::OwnedVariant>::new(),
                     vec!["PlaybackStatus"],
                 ),
             )
@@ -660,7 +650,7 @@ mod tests {
                 "PropertiesChanged",
                 &(
                     "org.mpris.MediaPlayer2.Player",
-                    std::collections::HashMap::<String, zbus::zvariant::OwnedValue>::new(),
+                    std::collections::HashMap::<String, zbus::OwnedVariant>::new(),
                     vec!["Metadata"],
                 ),
             )
@@ -681,16 +671,13 @@ mod tests {
             .unwrap();
         assert!(list.is_empty());
         let replacement = zbus::connection::Builder::address(address)
-            .unwrap()
             .name("org.mpris.MediaPlayer2.VigilTest")
-            .unwrap()
             .serve_at(
                 "/org/mpris/MediaPlayer2",
                 Player {
                     status: "Playing".into(),
                 },
             )
-            .unwrap()
             .build()
             .await
             .unwrap();
