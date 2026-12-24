@@ -43,9 +43,10 @@ for proposals and `config.example.toml` for supported settings.
 5. Monitor the required `CI` check and any other required checks for the reviewed
    PR head. Diagnose failures, fix the branch, and verify the updated head. If
    `main` advances, update the branch and rerun validation as needed. Once the
-   current head passes, mark the PR ready and squash-merge through GitHub. Use
-   a head-commit guard with CLI merges. Sync local `main` and verify the merge
-   and version files.
+   current head passes, mark the PR ready. Owner-authored PRs merge automatically
+   after validation. For other PRs, squash-merge through GitHub using a
+   head-commit guard with CLI merges. Verify the merge, sync local `main`, and
+   check the version files.
 
 ## Architecture and implementation
 
