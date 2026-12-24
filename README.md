@@ -84,7 +84,9 @@ your panel's tray module. Click to toggle; scroll up to enable keep-awake or dow
 to disable it.
 Right-click for 30/60/90-minute pauses and the remaining pause time.
 The tray shows Automatic, Keep awake, or Paused with the inhibition reason.
-Alternatively, `vigilctl waybar --watch` provides Waybar JSON output.
+If upgrading from a setup that used `vigilctl waybar` or `vigilctl waybar --watch`,
+remove the custom module from your panel configuration and enable its built-in
+tray module.
 
 ## Idle behavior
 

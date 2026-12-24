@@ -7,6 +7,45 @@ use std::{path::PathBuf, time::Duration};
 use tokio::sync::mpsc;
 use vigil_core::{Request, Status, markup};
 
+fn label(s: &Status) -> String {
+    if let Some(caffeine) = &s.caffeine {
+        caffeine.remaining_seconds.map_or_else(
+            || "Keep awake".into(),
+            |n| format!("Keep awake — {} min", n.div_ceil(60)),
+        )
+    } else if let Some(reason) = s.inhibitors.first() {
+        format!("Paused: {}", reason.reason)
+    } else {
+        "Automatic".into()
+    }
+}
+fn heading(s: &Status) -> String {
+    format!(
+        "Vigil — {}{}",
+        label(s),
+        if s.dry_run { " (dry-run)" } else { "" }
+    )
+}
+fn tooltip_details(s: &Status) -> String {
+    let title_reason = s.caffeine.is_none().then(|| s.inhibitors.first()).flatten();
+    let mut lines = Vec::new();
+    for inhibitor in &s.inhibitors {
+        if inhibitor.id == "caffeine"
+            || title_reason.is_some_and(|first| first.reason == inhibitor.reason)
+            || lines.contains(&inhibitor.reason)
+        {
+            continue;
+        }
+        lines.push(inhibitor.reason.clone());
+    }
+    lines.extend(
+        s.health
+            .iter()
+            .map(|(backend, error)| format!("{backend}: {error}")),
+    );
+    markup(&lines.join("\n"))
+}
+
 struct Indicator {
     status: Option<Status>,
     error: Option<String>,
@@ -32,7 +71,7 @@ impl Indicator {
         let Some(status) = &self.status else {
             return "Vigil — Unavailable".into();
         };
-        crate::heading(status)
+        heading(status)
     }
 }
 impl ksni::Tray for Indicator {
@@ -71,7 +110,7 @@ impl ksni::Tray for Indicator {
             description: self.error.as_deref().map(markup).unwrap_or_else(|| {
                 self.status
                     .as_ref()
-                    .map(crate::tooltip_details)
+                    .map(tooltip_details)
                     .unwrap_or_default()
             }),
             ..Default::default()
@@ -218,12 +257,25 @@ pub async fn run(path: PathBuf) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn status() -> Status {
+        Status {
+            idle_hint: None,
+            dry_run: false,
+            idle_seconds: 0,
+            inhibitors: vec![],
+            timers: vec![],
+            health: Default::default(),
+            last_action: None,
+            caffeine: None,
+        }
+    }
     use ksni::Tray;
     fn indicator() -> (Indicator, mpsc::Receiver<Request>) {
         let (commands, received) = mpsc::channel(8);
         (
             Indicator {
-                status: Some(crate::tests::status()),
+                status: Some(status()),
                 error: None,
                 pending: false,
                 commands,

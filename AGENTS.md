@@ -19,7 +19,7 @@ for proposals and `config.example.toml` for supported settings.
   timers, and the control protocol types.
 - `crates/vigild/` owns the daemon, control socket, Wayland and D-Bus adapters,
   activity observers, and action execution.
-- `crates/vigilctl/` owns the CLI, Waybar output, and tray. Policy decisions
+- `crates/vigilctl/` owns the CLI and tray. Policy decisions
   come from the daemon.
 - `packaging/` and `scripts/` contain the user units, RPM spec, installer, and
   integration checks. `.github/workflows/` defines CI, releases, and COPR.

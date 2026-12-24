@@ -1,4 +1,4 @@
-//! Exit after an atomic package replacement so Waybar can launch the new client.
+//! Detect package replacement so the tray service can restart with the new client.
 use std::{fs, os::unix::fs::MetadataExt, path::PathBuf};
 
 pub struct Executable {
