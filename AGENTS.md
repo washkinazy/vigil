@@ -1,10 +1,10 @@
-# Project scope
+# Working on Vigil
 
 Vigil is a Rust session idle manager for Linux Wayland desktops. Target Fedora
 and Niri first. The intended scope includes idle timers, activity-based and manual
 inhibition, locking, display power, sleep/resume coordination, and status output.
-Read README.md before changing behavior; distinguish implemented features from
-proposals. Do not present scaffold commands as a working service.
+Read [README.md](README.md) before changing behavior. Check [TODO.md](TODO.md)
+for proposals and `config.example.toml` for supported settings.
 
 - Keep service code here, system installation in the Fedora setup repository,
   and user preferences/session startup in chezmoi.
@@ -12,7 +12,39 @@ proposals. Do not present scaffold commands as a working service.
 - Preserve unrelated working-tree changes. Do not commit or publish unless asked.
 - Do not select a license or claim compatibility with untested compositors.
 
-# Architecture and implementation
+## Repository map
+
+- `crates/vigil-core/` owns configuration defaults and validation, policy,
+  timers, and the control protocol types.
+- `crates/vigild/` owns the daemon, control socket, Wayland and D-Bus adapters,
+  activity observers, and action execution.
+- `crates/vigilctl/` owns the CLI, Waybar output, and tray. Policy decisions
+  come from the daemon.
+- `packaging/` and `scripts/` contain the user units, RPM spec, installer, and
+  integration checks. `.github/workflows/` defines CI, releases, and COPR.
+
+## Branch and review workflow
+
+1. Work on a feature branch. Use `codex/` for agent-created branches unless
+   the user requests another prefix. Preserve unrelated edits.
+2. Read the affected code and define scope, assumptions, and acceptance checks
+   before implementing. For substantial changes headed to a PR, assign planning
+   and implementation to separate agents where available. Keep changes and
+   follow-up fixes on the same branch.
+3. Test the implementation, then review the tested diff for correctness,
+   security, maintainability, and repository conventions. Assign testing and
+   final audit to separate agents where available. Fix findings, rerun affected
+   checks, and review the fixes. Keep handoffs, audit findings, and validation
+   outcomes in chat.
+4. When publishing is authorized, open a draft PR targeting `main` with the
+   change summary and validation results. Use a Conventional Commit title.
+   Release Please handles release version changes in its generated PR.
+5. When merging is authorized, wait for the required `CI` check and confirm
+   it passed for the reviewed PR head. If the head changes, verify the updated
+   revision and wait for fresh checks. Use a head-commit guard with CLI merges.
+   Merge through GitHub and verify the resulting state on `main`.
+
+## Architecture and implementation
 
 - Keep deterministic policy and domain state in `vigil-core`.
 - Put desktop I/O, event loops, scheduling, and action adapters in `vigild`.
@@ -27,10 +59,16 @@ proposals. Do not present scaffold commands as a working service.
 - Keep errors contextual. Avoid panics in daemon paths and distinguish unavailable
   backends from inactive devices or applications.
 - Add dependencies when needed, keep `Cargo.lock`, and document native libraries.
+- Treat control requests, desktop protocol messages, subprocess output, paths,
+  and configuration as external inputs. Bound message sizes and lifetimes,
+  maintain control socket access checks, and escape labels for their destination.
+- Keep configuration defaults, `config.example.toml`, and user documentation
+  aligned. Use the same parser for startup, `--check-config`, and reload. Keep
+  the last valid configuration when a reload fails.
 - Keep unsafe code forbidden in first-party crates unless a concrete integration
   requires a reviewed, narrowly scoped exception with documented invariants.
 
-# Session behavior
+## Session behavior
 
 - An open or uncorked stream is not sufficient evidence of active playback.
   Explicitly cover dummy streams, paused streams, muted playback, and disconnects.
@@ -50,7 +88,7 @@ proposals. Do not present scaffold commands as a working service.
 - Avoid collecting clipboard contents, camera frames, audio samples, keystrokes,
   or unnecessary window titles. Escape external labels in UI output.
 
-# Validation
+## Validation
 
 Run checks appropriate to the change:
 
@@ -64,12 +102,17 @@ cargo doc --workspace --no-deps --locked --offline
 
 Report missing tools, unavailable dependencies, and environment-blocked checks.
 Do not change dependencies merely to make an offline check succeed.
+Run `cargo audit --deny unsound --deny yanked` after updating dependencies.
+The required GitHub `CI` check includes the RustSec audit of `Cargo.lock`.
 
 - Use injected clocks and fake adapters for policy and action tests.
 - Cover overlapping inhibitors, expiration, activity resumption, stale events,
   backend disconnect/reconnect, lock failure, and suspend/resume ordering.
 - Run CLI smoke checks for supported flags and explicit failure of unsupported
   commands. Do not add tests that merely restate constants or placeholder types.
+- Use private runtime directories and test fixtures that contain no personal
+  content. Run private-bus tests in CI when local SELinux enforcement and
+  `NoNewPrivs` prevent starting a test D-Bus session.
 - Use dry-run/read-only integration checks by default. Do not lock the user's
   session, turn off displays, suspend, alter Redshift, or replace running idle
   services during validation unless that integration exercise is authorized.
