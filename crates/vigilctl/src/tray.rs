@@ -81,10 +81,10 @@ impl ksni::Tray for Indicator {
     fn title(&self) -> String {
         self.label()
     }
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         self.send(Request::Toggle);
     }
-    fn scroll(&mut self, delta: i32, orientation: Orientation) {
+    fn scroll(&mut self, delta: i32, orientation: Orientation, _xdg_token: Option<String>) {
         if !matches!(orientation, Orientation::Vertical) || delta == 0 {
             return;
         }
@@ -122,7 +122,7 @@ impl ksni::Tray for Indicator {
                 label: "Keep awake".into(),
                 checked: self.keep_awake(),
                 enabled: self.available(),
-                activate: Box::new(|tray: &mut Self| tray.send(Request::Toggle)),
+                activate: Box::new(|tray: &mut Self, _| tray.send(Request::Toggle)),
                 ..Default::default()
             }
             .into(),
@@ -147,7 +147,7 @@ impl ksni::Tray for Indicator {
             StandardItem {
                 label: format!("Keep awake for {minutes} minutes"),
                 enabled: self.available(),
-                activate: Box::new(move |tray: &mut Self| {
+                activate: Box::new(move |tray: &mut Self, _| {
                     tray.send(Request::KeepAwake {
                         seconds: Some(minutes * 60),
                     })
@@ -215,6 +215,8 @@ pub async fn run(path: PathBuf) -> Result<(), String> {
         commands,
     }
     .assume_sni_available(true)
+    // Tray actions only send daemon requests and never present a window.
+    .xdg_token_timeout(Duration::ZERO)
     .spawn()
     .await
     .map_err(|e| format!("start tray: {e}"))?;
@@ -226,10 +228,10 @@ pub async fn run(path: PathBuf) -> Result<(), String> {
         let command = tokio::select! {
             _ = terminate.recv() => break,
             _ = tokio::signal::ctrl_c() => break,
-            command = received.recv() => match command { Some(c) => c, None => break },
+            command = received.recv() => command.ok_or("tray connection closed")?,
             _ = interval.tick() => {
                 if executable.replaced() { break; }
-                if handle.is_closed() { return Err("tray connection closed".into()); }
+                if handle.is_stopped() { return Err("tray connection closed".into()); }
                 Request::Status
             }
         };
@@ -286,7 +288,7 @@ mod tests {
     #[tokio::test]
     async fn activation_and_timed_menu_send_daemon_commands_without_optimism() {
         let (mut tray, mut received) = indicator();
-        tray.activate(0, 0);
+        tray.activate(0, 0, None);
         assert!(matches!(received.recv().await, Some(Request::Toggle)));
         assert!(tray.pending);
         assert!(!tray.keep_awake());
@@ -295,14 +297,14 @@ mod tests {
         assert!(
             !menu
                 .iter()
-                .any(|item| matches!(item, ksni::MenuItem::SubMenu(_)))
+                .any(|item| matches!(item, ksni::MenuItem::Submenu(_)))
         );
         for (item, seconds) in menu[2..].iter().zip([1800, 3600, 5400]) {
             tray.pending = false;
             let ksni::MenuItem::Standard(item) = item else {
                 panic!("missing duration")
             };
-            (item.activate)(&mut tray);
+            (item.activate)(&mut tray, None);
             assert!(
                 matches!(received.recv().await, Some(Request::KeepAwake { seconds: Some(n) }) if n == seconds)
             );
@@ -311,11 +313,11 @@ mod tests {
     #[tokio::test]
     async fn scroll_sets_manual_state_and_does_not_extend_a_timed_pause() {
         let (mut tray, mut received) = indicator();
-        tray.scroll(1, Orientation::Horizontal);
-        tray.scroll(0, Orientation::Vertical);
-        tray.scroll(-1, Orientation::Vertical);
+        tray.scroll(1, Orientation::Horizontal, None);
+        tray.scroll(0, Orientation::Vertical, None);
+        tray.scroll(-1, Orientation::Vertical, None);
         assert!(received.try_recv().is_err());
-        tray.scroll(120, Orientation::Vertical);
+        tray.scroll(120, Orientation::Vertical, None);
         assert!(matches!(
             received.recv().await,
             Some(Request::KeepAwake { seconds: None })
@@ -324,7 +326,7 @@ mod tests {
         tray.status.as_mut().unwrap().caffeine = Some(vigil_core::CaffeineStatus {
             remaining_seconds: Some(61),
         });
-        tray.scroll(120, Orientation::Vertical);
+        tray.scroll(120, Orientation::Vertical, None);
         assert!(received.try_recv().is_err());
         let menu = tray.menu();
         let ksni::MenuItem::Standard(item) = &menu[2] else {
@@ -332,11 +334,11 @@ mod tests {
         };
         assert_eq!(item.label, "Keep awake: 2 min remaining");
         assert!(!item.enabled);
-        tray.scroll(-120, Orientation::Vertical);
+        tray.scroll(-120, Orientation::Vertical, None);
         assert!(matches!(received.recv().await, Some(Request::Automatic)));
         tray.pending = false;
         tray.status = None;
-        tray.scroll(120, Orientation::Vertical);
+        tray.scroll(120, Orientation::Vertical, None);
         assert!(received.try_recv().is_err());
     }
     #[test]
@@ -411,7 +413,7 @@ mod tests {
         };
         assert!(!item.checked);
         tray.status = None;
-        tray.activate(0, 0);
+        tray.activate(0, 0, None);
         assert!(received.try_recv().is_err());
         assert!(!tray.available());
         assert_eq!(tray.label(), "Vigil — Unavailable");
