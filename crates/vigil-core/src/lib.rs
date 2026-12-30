@@ -65,6 +65,7 @@ pub enum Fullscreen {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Commands {
+    pub lock_command: Option<Vec<String>>,
     pub lock_unit: String,
     pub lock_timeout_seconds: u64,
     pub display_off: Vec<String>,
@@ -100,6 +101,7 @@ impl Default for ActivityConfig {
 impl Default for Commands {
     fn default() -> Self {
         Self {
+            lock_command: None,
             lock_unit: "wm-lock.service".into(),
             lock_timeout_seconds: 10,
             display_off: vec![
@@ -134,17 +136,18 @@ impl Config {
         if self.timeouts.retry_seconds == 0 {
             return Err("retry must be positive".into());
         }
-        if self.commands.lock_unit.is_empty()
-            || self.commands.lock_unit.starts_with('-')
-            || !self.commands.lock_unit.ends_with(".service")
+        if self.commands.lock_command.is_none()
+            && (self.commands.lock_unit.is_empty()
+                || self.commands.lock_unit.starts_with('-')
+                || !self.commands.lock_unit.ends_with(".service"))
         {
             return Err("lock_unit must name a systemd notify service".into());
         }
-        for argv in [
+        for argv in self.commands.lock_command.iter().chain([
             &self.commands.display_on,
             &self.commands.display_off,
             &self.commands.suspend,
-        ] {
+        ]) {
             if argv.is_empty() || argv[0].is_empty() {
                 return Err("action commands must be nonempty argument arrays".into());
             }
@@ -428,6 +431,10 @@ mod tests {
         assert!(Config::parse("[activity]\npoll_second = 1").is_err());
         assert!(Config::parse("[activity]\npoll_seconds = 0").is_err());
         assert!(Config::parse("[commands]\nsuspend = []").is_err());
+        assert!(Config::parse("[commands]\nlock_command = []").is_err());
+        assert!(Config::parse("[commands]\nlock_command = ['']").is_err());
+        let config = Config::parse("[commands]\nlock_command = ['locker', '--wait']").unwrap();
+        assert_eq!(config.commands.lock_command.unwrap(), ["locker", "--wait"]);
         assert_eq!(duration("2h"), Ok(7200));
         assert!(duration("0").is_err());
         assert!(duration("18446744073709551615d").is_err());

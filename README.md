@@ -7,8 +7,19 @@ manual keep-awake.
 ## Setup
 
 Requires Niri with `ext-idle-notify` v2, systemd/logind, PipeWire's `pw-dump`, and
-a locker service using `Type=notify` to confirm the session is locked. The default
-locker is `wm-lock.service`.
+a locker that confirms the session is locked.
+
+Set `commands.lock_command` to the executable and its arguments. The command
+must return success only once the session is locked. It must tolerate repeated
+or concurrent requests and succeed when the session is already locked. Vigil
+aborts its own suspend request if the command fails or exceeds
+`commands.lock_timeout_seconds`. A lock request such as
+`loginctl lock-session` returns before the locker confirms readiness.
+
+The example starts GTKLock's `wm-lock.service` and checks that it became active.
+The unit's `Type=notify` makes the synchronous start wait for readiness. Configs
+that omit `lock_command` continue to use the configured `lock_unit` (default
+`wm-lock.service`) and Vigil checks that the unit uses `Type=notify`.
 
 ### Fedora COPR
 

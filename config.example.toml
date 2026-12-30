@@ -17,7 +17,12 @@ recording_scope = ["display", "lock", "suspend"]
 media_scope = ["display", "lock", "suspend"]
 
 [commands]
-lock_unit = "wm-lock.service"
+# GTKLock's Type=notify unit reports readiness. Check that it actually started.
+# Custom commands must exit successfully only after the session is locked.
+lock_command = [
+    "/bin/sh", "-ec",
+    "systemctl --user start wm-lock.service && systemctl --user is-active --quiet wm-lock.service",
+]
 lock_timeout_seconds = 10
 display_off = ["niri", "msg", "action", "power-off-monitors"]
 display_on = ["niri", "msg", "action", "power-on-monitors"]
