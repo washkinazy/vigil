@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.1](https://github.com/washkinazy/vigil/compare/v0.8.0...v0.8.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **deps:** bump ksni from 0.3.9 to 0.4.0 ([#34](https://github.com/washkinazy/vigil/issues/34)) ([a958daf](https://github.com/washkinazy/vigil/commit/a958daf57e8adda47a304d34545ea962cafc2b85))
+* **deps:** bump the cargo-routine group with 7 updates ([#33](https://github.com/washkinazy/vigil/issues/33)) ([d8380dc](https://github.com/washkinazy/vigil/commit/d8380dc81f3ab4b66ad104390b8130c442299ce7))
+
 ## [0.8.0](https://github.com/washkinazy/vigil/compare/v0.7.2...v0.8.0) (2026-12-24)
 
 
