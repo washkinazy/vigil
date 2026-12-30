@@ -96,6 +96,10 @@ async fn run(args: &[&str], seconds: u64) -> Result<String, String> {
 }
 
 pub async fn lock(c: &Commands, limit: u64) -> Result<(), String> {
+    if let Some(argv) = &c.lock_command {
+        return execute(argv, limit).await;
+    }
+
     let kind = run(
         &[
             "systemctl",
@@ -146,6 +150,25 @@ pub async fn lock(c: &Commands, limit: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn custom_locker_reports_success_failure_and_timeout() {
+        for (argv, expected_error) in [
+            (vec!["true"], None),
+            (vec!["false"], Some("exit status: 1")),
+            (vec!["sleep", "5"], Some("timed out")),
+        ] {
+            let commands = Commands {
+                lock_command: Some(argv.into_iter().map(String::from).collect()),
+                ..Commands::default()
+            };
+            let result = lock(&commands, 1).await;
+            match expected_error {
+                Some(detail) => assert!(result.unwrap_err().contains(detail)),
+                None => assert!(result.is_ok()),
+            }
+        }
+    }
     #[tokio::test]
     async fn subprocess_failure_and_timeout() {
         assert_eq!(
