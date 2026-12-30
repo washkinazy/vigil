@@ -46,6 +46,16 @@ def changed_paths(base, head):
     )
 
 
+def markdown_only(base, head, push=False):
+    # PRs use their merge base. Pushes compare the previous and new trees.
+    if not push:
+        base = subprocess.check_output(
+            ["git", "merge-base", base, head], text=True
+        ).strip()
+    paths = changed_paths(base, head)
+    return bool(paths) and all(path.endswith(".md") for path in paths)
+
+
 def release_only(base, head):
     paths = changed_paths(base, head)
     allowed = {
@@ -93,10 +103,16 @@ def requires_build(base, head, release_pr=False):
 
 
 if __name__ == "__main__":
+    markdown_check = "--markdown-only" in sys.argv[3:]
     try:
-        result = requires_build(
-            sys.argv[1], sys.argv[2], "--release-pr" in sys.argv[3:]
-        )
+        if markdown_check:
+            result = markdown_only(
+                sys.argv[1], sys.argv[2], "--push" in sys.argv[3:]
+            )
+        else:
+            result = requires_build(
+                sys.argv[1], sys.argv[2], "--release-pr" in sys.argv[3:]
+            )
     except (KeyError, ValueError, subprocess.CalledProcessError):
-        result = True
+        result = not markdown_check
     print("true" if result else "false")
