@@ -48,6 +48,9 @@ for proposals and `config.example.toml` for supported settings.
    squash-merge through GitHub using a head-commit guard with CLI merges.
    Verify the merge, sync local `main`, and check the version files.
 
+Markdown-only PRs use the lightweight `CI` merge gate. A Markdown-only push to
+`main` skips Release Please and COPR.
+
 ## Architecture and implementation
 
 - Keep deterministic policy and domain state in `vigil-core`.

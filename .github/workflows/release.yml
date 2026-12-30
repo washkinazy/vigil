@@ -9,7 +9,29 @@ concurrency:
   group: release-vigil
   cancel-in-progress: false
 jobs:
+  classify:
+    runs-on: ubuntu-latest
+    outputs:
+      markdown: ${{ steps.diff.outputs.markdown }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check for Markdown-only push
+        id: diff
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          markdown=false
+          if [ -n "$BASE_SHA" ]; then
+            markdown=$(python3 scripts/release-only.py "$BASE_SHA" "$HEAD_SHA" --markdown-only --push)
+          fi
+          echo "markdown=$markdown" >> "$GITHUB_OUTPUT"
   release:
+    needs: classify
+    if: needs.classify.outputs.markdown != 'true'
     runs-on: ubuntu-latest
     outputs:
       created: ${{ steps.release.outputs.release_created }}
