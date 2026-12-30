@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/washkinazy/vigil/compare/v0.8.1...v0.9.0) (2026-12-30)
+
+
+### Features
+
+* support configurable lock commands ([#36](https://github.com/washkinazy/vigil/issues/36)) ([0771de6](https://github.com/washkinazy/vigil/commit/0771de653ea1b2aaff8480f8648dc500297ad125))
+
 ## [0.8.1](https://github.com/washkinazy/vigil/compare/v0.8.0...v0.8.1) (2026-12-29)
 
 
