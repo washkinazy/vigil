@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.1](https://github.com/washkinazy/vigil/compare/v0.13.0...v0.13.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* simplify Vigil tray controls ([#55](https://github.com/washkinazy/vigil/issues/55)) ([fac7616](https://github.com/washkinazy/vigil/commit/fac7616cbf23ecb58409d869261fecd25f3b7d27))
+
 ## [0.13.0](https://github.com/washkinazy/vigil/compare/v0.12.0...v0.13.0) (2026-12-31)
 
 
