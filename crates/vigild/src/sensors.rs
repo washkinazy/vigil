@@ -131,9 +131,7 @@ mod tests {
     }
     #[test]
     fn firefox_dummy_streams_never_inhibit_but_real_playback_still_does() {
-        let c = vigil_core::Config::parse("[activity]\nignore_audio = []")
-            .unwrap()
-            .activity;
+        let c = ActivityConfig::default();
         for dummy in ["speech-dispatcher-dummy", "sd_dummy"] {
             for key in [
                 "application.name",

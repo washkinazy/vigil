@@ -74,7 +74,7 @@ class SelectionTests(unittest.TestCase):
             "scripts/install.sh",
             "scripts/smoke.py",
             "justfile",
-            "config.example.toml",
+            "config.example.kdl",
             "new-file",
         ]:
             with self.subTest(path=path):

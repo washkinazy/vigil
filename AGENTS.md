@@ -4,7 +4,7 @@ Vigil is a Rust session idle manager for Linux Wayland desktops. Target Fedora
 and Niri first. The intended scope includes idle timers, activity-based and manual
 inhibition, locking, display power, sleep/resume coordination, and status output.
 Read [README.md](README.md) before changing behavior. Check [TODO.md](TODO.md)
-for proposals and `config.example.toml` for supported settings.
+for proposals and `config.example.kdl` for supported settings.
 
 - Keep service code here, system installation in the Fedora setup repository,
   and user preferences/session startup in chezmoi.
@@ -69,7 +69,7 @@ Markdown-only PRs use the lightweight `CI` merge gate. A Markdown-only push to
 - Treat control requests, desktop protocol messages, subprocess output, paths,
   and configuration as external inputs. Bound message sizes and lifetimes,
   maintain control socket access checks, and escape labels for their destination.
-- Keep configuration defaults, `config.example.toml`, and user documentation
+- Keep configuration defaults, `config.example.kdl`, and user documentation
   aligned. Use the same parser for startup, `--check-config`, and reload. Keep
   the last valid configuration when a reload fails.
 - Keep unsafe code forbidden in first-party crates unless a concrete integration

@@ -1,4 +1,6 @@
 //! Deterministic idle policy, configuration, and local control protocol.
+mod config;
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -11,16 +13,26 @@ pub enum Action {
 }
 pub const ACTIONS: [Action; 3] = [Action::Display, Action::Lock, Action::Suspend];
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default)]
 pub struct Config {
     pub timeouts: Timeouts,
     pub activity: ActivityConfig,
     pub commands: Commands,
     pub session: SessionConfig,
+    ac_timeouts: BTreeMap<Action, u64>,
+    battery_timeouts: BTreeMap<Action, u64>,
 }
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerSource {
+    #[default]
+    Unknown,
+    Ac,
+    Battery,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct SessionConfig {
     /// Zero disables logind IdleHint export.
     pub idle_hint_seconds: u64,
@@ -31,19 +43,14 @@ impl SessionConfig {
             .then_some(observed && !inhibited && elapsed >= self.idle_hint_seconds)
     }
 }
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     pub display_seconds: u64,
     pub lock_seconds: u64,
     pub suspend_seconds: u64,
-    // Accepted for older configurations; release now restarts the ordinary timeout.
-    #[serde(rename = "release_grace_seconds", skip_serializing)]
-    pub legacy_release_grace_seconds: Option<u64>,
     pub retry_seconds: u64,
 }
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct ActivityConfig {
     pub poll_seconds: u64,
     pub audio: bool,
@@ -53,17 +60,13 @@ pub struct ActivityConfig {
     pub audio_scope: Vec<Action>,
     pub recording_scope: Vec<Action>,
     pub media_scope: Vec<Action>,
-    #[serde(rename = "ignore_audio", skip_serializing)]
-    _legacy_ignore_audio: Vec<String>,
 }
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fullscreen {
     Disabled,
     Geometry,
 }
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct Commands {
     pub lock_command: Option<Vec<String>>,
     pub lock_unit: String,
@@ -78,7 +81,6 @@ impl Default for Timeouts {
             display_seconds: 900,
             lock_seconds: 1200,
             suspend_seconds: 1800,
-            legacy_release_grace_seconds: None,
             retry_seconds: 30,
         }
     }
@@ -94,7 +96,6 @@ impl Default for ActivityConfig {
             audio_scope: ACTIONS.to_vec(),
             recording_scope: ACTIONS.to_vec(),
             media_scope: ACTIONS.to_vec(),
-            _legacy_ignore_audio: vec![],
         }
     }
 }
@@ -121,17 +122,12 @@ impl Default for Commands {
     }
 }
 impl Config {
-    pub fn parse(text: &str) -> Result<Self, String> {
-        let c: Self = toml::from_str(text).map_err(|e| e.to_string())?;
-        c.validate()?;
-        Ok(c)
-    }
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=60).contains(&self.activity.poll_seconds) {
-            return Err("activity.poll_seconds must be 1..60".into());
+            return Err("activity poll must be between 1s and 60s".into());
         }
         if !(1..=60).contains(&self.commands.lock_timeout_seconds) {
-            return Err("commands.lock_timeout_seconds must be 1..60".into());
+            return Err("general lock-timeout must be between 1s and 60s".into());
         }
         if self.timeouts.retry_seconds == 0 {
             return Err("retry must be positive".into());
@@ -141,7 +137,7 @@ impl Config {
                 || self.commands.lock_unit.starts_with('-')
                 || !self.commands.lock_unit.ends_with(".service"))
         {
-            return Err("lock_unit must name a systemd notify service".into());
+            return Err("lock-unit must name a systemd notify service".into());
         }
         for argv in self.commands.lock_command.iter().chain([
             &self.commands.display_on,
@@ -149,16 +145,44 @@ impl Config {
             &self.commands.suspend,
         ]) {
             if argv.is_empty() || argv[0].is_empty() {
-                return Err("action commands must be nonempty argument arrays".into());
+                return Err("action commands must have a nonempty executable".into());
             }
         }
         Ok(())
     }
+
+    pub fn has_power_overrides(&self) -> bool {
+        !self.ac_timeouts.is_empty() || !self.battery_timeouts.is_empty()
+    }
+
+    pub fn timeouts_for(&self, source: PowerSource) -> Timeouts {
+        let overrides = match source {
+            PowerSource::Unknown => return self.timeouts,
+            PowerSource::Ac => &self.ac_timeouts,
+            PowerSource::Battery => &self.battery_timeouts,
+        };
+        let mut timeouts = self.timeouts;
+        for (&action, &seconds) in overrides {
+            timeouts.set(action, seconds);
+        }
+        timeouts
+    }
+}
+
+impl Timeouts {
     pub fn timeout(&self, a: Action) -> u64 {
         match a {
-            Action::Display => self.timeouts.display_seconds,
-            Action::Lock => self.timeouts.lock_seconds,
-            Action::Suspend => self.timeouts.suspend_seconds,
+            Action::Display => self.display_seconds,
+            Action::Lock => self.lock_seconds,
+            Action::Suspend => self.suspend_seconds,
+        }
+    }
+
+    fn set(&mut self, action: Action, seconds: u64) {
+        match action {
+            Action::Display => self.display_seconds = seconds,
+            Action::Lock => self.lock_seconds = seconds,
+            Action::Suspend => self.suspend_seconds = seconds,
         }
     }
 }
@@ -226,11 +250,11 @@ impl Policy {
     pub fn elapsed(&self, now: u64) -> u64 {
         now.saturating_sub(self.last_activity)
     }
-    pub fn observe_inhibitors(&mut self, now: u64, c: &Config, inhibitors: &[Inhibitor]) {
+    pub fn observe_inhibitors(&mut self, now: u64, timeouts: &Timeouts, inhibitors: &[Inhibitor]) {
         for (&action, state) in &mut self.states {
             let blocked = inhibitors.iter().any(|i| i.scope.contains(&action));
             if state.blocked && !blocked {
-                state.not_before = now.saturating_add(c.timeout(action));
+                state.not_before = now.saturating_add(timeouts.timeout(action));
                 state.delay = None;
             }
             if blocked {
@@ -240,24 +264,35 @@ impl Policy {
         }
     }
 
-    pub fn timers(&self, now: u64, c: &Config) -> Vec<Timer> {
+    pub fn power_changed(&mut self, now: u64, old: &Timeouts, new: &Timeouts) {
+        for (&action, state) in &mut self.states {
+            let timeout = new.timeout(action);
+            if state.completed || old.timeout(action) == timeout {
+                continue;
+            }
+            let deadline = now.saturating_add(timeout);
+            if state.delay != Some(TimerDelay::Retry) || state.not_before <= deadline {
+                state.not_before = deadline;
+                state.delay = None;
+            }
+        }
+    }
+
+    pub fn timers(&self, now: u64, timeouts: &Timeouts) -> Vec<Timer> {
         ACTIONS
             .into_iter()
             .map(|a| {
                 let s = &self.states[&a];
-                let deadline = self
-                    .last_activity
-                    .saturating_add(c.timeout(a))
-                    .max(s.not_before);
+                let timeout = timeouts.timeout(a);
+                let idle_deadline = self.last_activity.saturating_add(timeout);
+                let deadline = idle_deadline.max(s.not_before);
                 Timer {
                     action: a,
-                    enabled: c.timeout(a) > 0,
+                    enabled: timeout > 0,
                     blocked: s.blocked,
                     completed: s.completed,
                     remaining_seconds: deadline.saturating_sub(now),
-                    delay: if s.not_before > now
-                        && s.not_before >= self.last_activity.saturating_add(c.timeout(a))
-                    {
+                    delay: if s.not_before > now && s.not_before >= idle_deadline {
                         s.delay
                     } else {
                         None
@@ -269,10 +304,13 @@ impl Policy {
     pub fn complete(&mut self, a: Action) {
         self.states.get_mut(&a).expect("action exists").completed = true;
     }
-    pub fn failed(&mut self, a: Action, now: u64, c: &Config) {
+    pub fn failed(&mut self, a: Action, now: u64, timeouts: &Timeouts) {
         let state = self.states.get_mut(&a).expect("action exists");
-        state.not_before = now.saturating_add(c.timeouts.retry_seconds);
-        state.delay = Some(TimerDelay::Retry);
+        let retry_at = now.saturating_add(timeouts.retry_seconds);
+        if retry_at > state.not_before {
+            state.not_before = retry_at;
+            state.delay = Some(TimerDelay::Retry);
+        }
     }
 }
 
@@ -384,7 +422,7 @@ mod tests {
     }
     #[test]
     fn timeouts_and_activity() {
-        let c = Config::default();
+        let c = Timeouts::default();
         let mut p = Policy::new(100);
         assert!(!due(&p.timers(999, &c)[0]));
         assert!(due(&p.timers(1000, &c)[0]));
@@ -395,7 +433,7 @@ mod tests {
     }
     #[test]
     fn overlapping_inhibitors_restart_only_released_timers() {
-        let c = Config::default();
+        let c = Timeouts::default();
         let mut p = Policy::new(0);
         let a = blocker("audio", vec![Action::Suspend]);
         let b = blocker("manual", ACTIONS.to_vec());
@@ -410,7 +448,7 @@ mod tests {
     }
     #[test]
     fn action_scopes_and_failures() {
-        let c = Config::default();
+        let c = Timeouts::default();
         let mut p = Policy::new(0);
         p.observe_inhibitors(2000, &c, &[blocker("audio", vec![Action::Suspend])]);
         let t = p.timers(2000, &c);
@@ -420,24 +458,53 @@ mod tests {
     }
     #[test]
     fn disabled_and_clock_regression() {
-        let mut c = Config::default();
-        c.timeouts.display_seconds = 0;
+        let c = Timeouts {
+            display_seconds: 0,
+            ..Timeouts::default()
+        };
         let p = Policy::new(100);
         assert_eq!(p.elapsed(1), 0);
         assert!(!due(&p.timers(9999, &c)[0]));
     }
     #[test]
-    fn strict_config_and_duration() {
-        assert!(Config::parse("[activity]\npoll_second = 1").is_err());
-        assert!(Config::parse("[activity]\npoll_seconds = 0").is_err());
-        assert!(Config::parse("[commands]\nsuspend = []").is_err());
-        assert!(Config::parse("[commands]\nlock_command = []").is_err());
-        assert!(Config::parse("[commands]\nlock_command = ['']").is_err());
-        let config = Config::parse("[commands]\nlock_command = ['locker', '--wait']").unwrap();
-        assert_eq!(config.commands.lock_command.unwrap(), ["locker", "--wait"]);
+    fn duration_rejects_zero_and_overflow() {
         assert_eq!(duration("2h"), Ok(7200));
         assert!(duration("0").is_err());
         assert!(duration("18446744073709551615d").is_err());
+    }
+    #[test]
+    fn power_changes_preserve_completed_actions_blocks_and_later_deadlines() {
+        let old = Timeouts {
+            display_seconds: 10,
+            lock_seconds: 20,
+            suspend_seconds: 30,
+            retry_seconds: 40,
+        };
+        let new = Timeouts {
+            display_seconds: 0,
+            lock_seconds: 25,
+            suspend_seconds: 80,
+            ..old
+        };
+        let mut policy = Policy::new(0);
+        policy.complete(Action::Display);
+        policy.failed(Action::Lock, 100, &old);
+        policy.observe_inhibitors(100, &old, &[blocker("audio", vec![Action::Suspend])]);
+
+        policy.power_changed(110, &old, &new);
+        policy.failed(Action::Suspend, 111, &new);
+        let timers = policy.timers(111, &new);
+        assert!(timers[0].completed);
+        assert!(!timers[0].enabled);
+        assert_eq!(timers[1].remaining_seconds, 29);
+        assert_eq!(timers[1].delay, Some(TimerDelay::Retry));
+        assert!(timers[2].blocked);
+        assert_eq!(timers[2].remaining_seconds, 79);
+        assert_eq!(timers[2].delay, None);
+
+        policy.observe_inhibitors(120, &new, &[]);
+        assert_eq!(policy.timers(120, &new)[2].remaining_seconds, 80);
+        assert!(due(&policy.timers(200, &new)[2]));
     }
 }
 

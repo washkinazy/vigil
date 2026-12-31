@@ -10,7 +10,7 @@ import time
 root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNTIME_DIR"]) as directory:
     socket = Path(directory) / "control.sock"
-    example = (root / "config.example.toml").read_text()
+    example = (root / "config.example.kdl").read_text()
     # Resolve config paths in child processes without mutating the desktop environment.
     home = Path(directory) / "home"
     custom = Path(directory) / "custom-config"
@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
         env.pop("XDG_CONFIG_HOME", None)
         if config_home is not None:
             env["XDG_CONFIG_HOME"] = config_home
-        expected = (Path(config_home) if config_home else home / ".config") / "vigil/config.toml"
+        expected = (Path(config_home) if config_home else home / ".config") / "vigil/config.kdl"
         expected.parent.mkdir(parents=True, exist_ok=True)
         expected.write_text(example)
         result = subprocess.check_output([str(root / "target/debug/vigild"), "--check-config"], env=env, text=True)
@@ -28,12 +28,12 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
     vigild = str(root / "target/debug/vigild")
     fresh_config_home = Path(directory) / "fresh-config"
     env = dict(os.environ, XDG_CONFIG_HOME=str(fresh_config_home))
-    config = fresh_config_home / "vigil/config.toml"
+    config = fresh_config_home / "vigil/config.kdl"
     result = subprocess.check_output([vigild, "--check-config"], env=env, text=True)
     assert "Using built-in defaults" in result and str(config) in result
     assert subprocess.run([vigild, "--check-config", "--config", str(config)], env=env, capture_output=True).returncode != 0
     config.parent.mkdir(parents=True)
-    config.symlink_to(config.parent / "missing.toml")
+    config.symlink_to(config.parent / "missing.kdl")
     assert subprocess.run([vigild, "--check-config"], env=env, capture_output=True).returncode != 0
     config.unlink()
     daemon = subprocess.Popen([vigild, "--dry-run", "--socket", str(socket)], env=env)
@@ -68,12 +68,12 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
         clients = [subprocess.Popen(ctl + ["keep-awake", "1h"], stdout=subprocess.DEVNULL) for _ in range(10)]
         assert all(p.wait(timeout=10) == 0 for p in clients)
         assert 3500 < status()["caffeine"]["remaining_seconds"] <= 3600
-        config.write_text("[timeouts]\nlock_seconds = 0\n")
+        config.write_text('lock at="off"\n')
         call("reload")
         current = status()
         assert current["caffeine"] is not None
         assert not next(t for t in current["timers"] if t["action"] == "lock")["enabled"]
-        config.write_text("typo = true")
+        config.write_text("typo #true\n")
         assert subprocess.run(ctl + ["reload"], capture_output=True).returncode != 0
         assert not next(t for t in status()["timers"] if t["action"] == "lock")["enabled"]
         config.unlink()

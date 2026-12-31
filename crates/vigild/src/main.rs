@@ -2,6 +2,7 @@ mod actions;
 mod idle_hint;
 mod logind;
 mod observers;
+mod power;
 mod sensors;
 mod wayland;
 use std::{
@@ -17,7 +18,10 @@ use tokio::{
     sync::{Semaphore, mpsc, oneshot, watch},
     time::{Instant, timeout},
 };
-use vigil_core::{ACTIONS, Action, Caffeine, Config, Inhibitor, Policy, Request, Response, Status};
+use vigil_core::{
+    ACTIONS, Action, Caffeine, Config, Inhibitor, Policy, PowerSource, Request, Response, Status,
+    Timeouts, Timer,
+};
 
 pub enum Event {
     IdleHint(Option<bool>),
@@ -27,6 +31,7 @@ pub enum Event {
     Sleep(bool),
     SleepSnapshot(bool),
     LockRequested,
+    Power(u64, Result<PowerSource, String>),
     Sensors(u64, Vec<Inhibitor>, BTreeMap<String, String>),
     Control(Request, oneshot::Sender<Response>),
 }
@@ -37,6 +42,7 @@ struct Runtime {
     revision: u64,
     dry: bool,
     policy: Policy,
+    power_source: PowerSource,
     sensors: Vec<Inhibitor>,
     health: BTreeMap<String, String>,
     sensor_health: BTreeMap<String, String>,
@@ -56,6 +62,10 @@ struct Runtime {
     idle_hint_tx: watch::Sender<Option<bool>>,
 }
 impl Runtime {
+    fn timeouts(&self) -> Timeouts {
+        self.c.timeouts_for(self.power_source)
+    }
+
     fn inhibitors(&self, now: u64) -> Vec<Inhibitor> {
         let mut list = self.sensors.clone();
         if self.input_idle && !self.effective_idle {
@@ -83,7 +93,8 @@ impl Runtime {
     }
     fn observe_inhibitors(&mut self, now: u64) {
         let inhibitors = self.inhibitors(now);
-        self.policy.observe_inhibitors(now, &self.c, &inhibitors);
+        let timeouts = self.timeouts();
+        self.policy.observe_inhibitors(now, &timeouts, &inhibitors);
         self.inhibitors_observed_at = now;
     }
 
@@ -101,7 +112,7 @@ impl Runtime {
             dry_run: self.dry,
             idle_seconds: self.policy.elapsed(now),
             inhibitors: self.inhibitors(observed_at),
-            timers: self.policy.timers(now, &self.c),
+            timers: self.policy.timers(now, &self.timeouts()),
             health,
             last_action: self.last_action.clone(),
             caffeine,
@@ -131,16 +142,14 @@ impl Runtime {
             task,
         });
     }
-    fn eligible(&self, action: Action, now: u64) -> bool {
-        self.input_idle
-            && !self.sleeping
-            && self.policy.timers(now, &self.c).iter().any(|t| {
-                t.action == action
-                    && t.enabled
-                    && !t.blocked
-                    && !t.completed
-                    && t.remaining_seconds == 0
-            })
+    fn uninhibited_idle_timer(&self, action: Action, now: u64) -> Option<Timer> {
+        if !self.input_idle || self.sleeping {
+            return None;
+        }
+        self.policy
+            .timers(now, &self.timeouts())
+            .into_iter()
+            .find(|timer| timer.action == action && !timer.blocked && !timer.completed)
     }
     fn finished(&mut self, result: Result<(), String>, now: u64) {
         let Some(pending) = self.pending.take() else {
@@ -148,7 +157,10 @@ impl Runtime {
         };
         if result.is_ok() && matches!(pending.work, Work::PrepareSuspend) {
             if !pending.automatic
-                || (pending.cycle == self.cycle && self.eligible(Action::Suspend, now))
+                || (pending.cycle == self.cycle
+                    && self
+                        .uninhibited_idle_timer(Action::Suspend, now)
+                        .is_some_and(|timer| timer.enabled && timer.remaining_seconds == 0))
             {
                 self.begin(
                     Work::Action(Action::Suspend),
@@ -168,7 +180,7 @@ impl Runtime {
                 if let Some(action) = action {
                     if pending.automatic
                         && pending.cycle == self.cycle
-                        && self.eligible(action, now)
+                        && self.uninhibited_idle_timer(action, now).is_some()
                     {
                         self.policy.complete(action);
                     }
@@ -184,7 +196,8 @@ impl Runtime {
             }
             Err(error) => {
                 if let Some(action) = action {
-                    self.policy.failed(action, now, &self.c);
+                    let timeouts = self.timeouts();
+                    self.policy.failed(action, now, &timeouts);
                 } else {
                     self.health.insert("display".into(), error.clone());
                     self.wake_retry_at = now.saturating_add(self.c.timeouts.retry_seconds);
@@ -233,7 +246,7 @@ fn config_path() -> PathBuf {
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
         })
-        .join("vigil/config.toml")
+        .join("vigil/config.kdl")
 }
 
 struct ConfigFile {
@@ -374,7 +387,7 @@ async fn start() -> Result<(), String> {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "vigild [--config PATH] [--socket PATH] [--dry-run] [--check-config]\nNative Wayland session idle manager. Configuration: TOML."
+                    "vigild [--config PATH] [--socket PATH] [--dry-run] [--check-config]\nNative Wayland session idle manager. Configuration: KDL."
                 );
                 return Ok(());
             }
@@ -431,6 +444,7 @@ async fn start() -> Result<(), String> {
         revision: 0,
         dry,
         policy: Policy::new(0),
+        power_source: PowerSource::Unknown,
         sensors: vec![],
         health: BTreeMap::from([
             ("wayland".into(), "initializing".into()),
@@ -456,6 +470,7 @@ async fn start() -> Result<(), String> {
     r.observe_inhibitors(0);
     wayland::start(tx.clone());
     logind::start(tx.clone(), config_rx.clone(), dry);
+    power::start(tx.clone(), config_rx.clone());
     observers::start(tx.clone(), config_rx);
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -573,6 +588,10 @@ impl Runtime {
                     );
                 }
                 self.c = next;
+                if !self.c.has_power_overrides() {
+                    self.power_source = PowerSource::Unknown;
+                    self.health.remove("power");
+                }
                 self.revision += 1;
                 self.cycle += 1;
                 self.policy.activity(now);
@@ -645,6 +664,27 @@ impl Runtime {
             }
             Event::LockRequested => {
                 self.lock_requested = true;
+            }
+            Event::Power(revision, observed) => {
+                if revision != self.revision || !self.c.has_power_overrides() {
+                    return;
+                }
+                let previous = self.timeouts();
+                self.power_source = match observed {
+                    Ok(source) => {
+                        self.health.remove("power");
+                        source
+                    }
+                    Err(error) => {
+                        if self.health.get("power") != Some(&error) {
+                            eprintln!("power: {}", error.escape_default());
+                        }
+                        self.health.insert("power".into(), error);
+                        PowerSource::Unknown
+                    }
+                };
+                let current = self.timeouts();
+                self.policy.power_changed(now, &previous, &current);
             }
             Event::Control(request, reply) => {
                 let work = match request {
@@ -720,7 +760,7 @@ impl Runtime {
             self.begin(Work::Action(Action::Lock), false, None);
             return;
         }
-        let timers = self.policy.timers(now, &self.c);
+        let timers = self.policy.timers(now, &self.timeouts());
         if self.wake_requested
             || (self.blanked
                 && (!self.input_idle
@@ -782,6 +822,7 @@ mod tests {
             revision: 0,
             dry: true,
             policy: Policy::new(0),
+            power_source: PowerSource::Unknown,
             sensors: vec![],
             health: BTreeMap::new(),
             sensor_health: BTreeMap::new(),
@@ -1025,14 +1066,99 @@ mod tests {
         ));
     }
     #[tokio::test]
+    async fn power_changes_retime_affected_actions_and_cancel_pending_auto_suspend() {
+        let mut r = runtime();
+        r.c = Config::parse(
+            r#"
+            screen-off at="30s"
+            lock at="50s"
+            suspend at="1m"
+            on-ac { suspend at="2m"; }
+            on-battery { suspend at="10s"; }
+            "#,
+        )
+        .unwrap();
+        r.tick(30).await;
+        finish(&mut r, 30).await;
+        r.event(Event::Power(1, Ok(PowerSource::Ac)), 34).await;
+        assert_eq!(r.power_source, PowerSource::Unknown);
+        r.event(Event::Power(0, Ok(PowerSource::Battery)), 35).await;
+        let status = r.status(35);
+        assert!(status.timers[0].completed);
+        assert_eq!(status.timers[1].remaining_seconds, 15);
+        assert_eq!(status.timers[2].remaining_seconds, 10);
+        r.tick(44).await;
+        assert!(r.pending.is_none());
+        r.tick(45).await;
+        assert!(matches!(
+            r.pending.as_ref().unwrap().work,
+            Work::PrepareSuspend
+        ));
+
+        r.event(Event::Power(0, Ok(PowerSource::Ac)), 46).await;
+        finish(&mut r, 46).await;
+        assert!(r.pending.is_none());
+        assert_eq!(r.status(46).timers[2].remaining_seconds, 120);
+        r.control(Request::KeepAwake { seconds: Some(30) }, 46)
+            .await
+            .unwrap();
+        r.event(Event::Power(0, Err("disconnected".into())), 47)
+            .await;
+        let status = r.status(47);
+        assert_eq!(r.power_source, PowerSource::Unknown);
+        assert_eq!(status.timers[2].remaining_seconds, 60);
+        assert!(status.timers[2].blocked);
+        assert_eq!(status.caffeine.unwrap().remaining_seconds, Some(29));
+        assert_eq!(status.health["power"], "disconnected");
+        assert_eq!(r.revision, 0);
+    }
+
+    #[tokio::test]
+    async fn already_started_display_action_completes_after_power_change_if_uninhibited() {
+        for inhibited in [false, true] {
+            let mut r = runtime();
+            r.c = Config::parse(
+                r#"
+                screen-off at="5s"
+                on-battery { screen-off at="20s"; }
+                "#,
+            )
+            .unwrap();
+            r.tick(5).await;
+            assert!(matches!(
+                r.pending.as_ref().unwrap().work,
+                Work::Action(Action::Display)
+            ));
+            r.event(Event::Power(0, Ok(PowerSource::Battery)), 6).await;
+            if inhibited {
+                let inhibitor = Inhibitor {
+                    id: "media".into(),
+                    reason: "Media playback".into(),
+                    scope: vec![Action::Display],
+                };
+                r.event(Event::Sensors(0, vec![inhibitor], BTreeMap::new()), 6)
+                    .await;
+            }
+            finish(&mut r, 6).await;
+            assert_eq!(r.status(6).timers[0].completed, !inhibited);
+            r.tick(26).await;
+            if inhibited {
+                assert!(matches!(r.pending.as_ref().unwrap().work, Work::Wake));
+            } else {
+                assert!(r.pending.is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn reload_preserves_caffeine_rejects_invalid_config_and_stale_observations() {
         let mut r = runtime();
         r.config_file.path =
-            std::env::temp_dir().join(format!("vigil-reload-{}.toml", std::process::id()));
+            std::env::temp_dir().join(format!("vigil-reload-{}.kdl", std::process::id()));
         r.control(Request::KeepAwake { seconds: None }, 0)
             .await
             .unwrap();
-        std::fs::write(&r.config_file.path, "[timeouts]\nlock_seconds = 42").unwrap();
+        std::fs::write(&r.config_file.path, "lock at=\"42s\"").unwrap();
         r.control(Request::Reload, 2000).await.unwrap();
         assert_eq!(r.c.timeouts.lock_seconds, 42);
         assert!(r.status(2000).caffeine.is_some());
@@ -1042,7 +1168,7 @@ mod tests {
         r.event(Event::Sensors(1, vec![], BTreeMap::new()), 2002)
             .await;
         assert!(!r.health.contains_key("sensors"));
-        std::fs::write(&r.config_file.path, "typo = true").unwrap();
+        std::fs::write(&r.config_file.path, "typo #true").unwrap();
         assert!(r.control(Request::Reload, 2003).await.is_err());
         assert_eq!(r.c.timeouts.lock_seconds, 42);
         assert!(r.explain(Action::Lock, 2003).contains("inhibited"));
