@@ -15,7 +15,7 @@ Use `vigild --check-config` to validate the standard file or add
 `--config /path/to/config.kdl` to check a draft. Wait for in-flight actions
 and step cleanup to finish and wake blanked displays before running
 `vigilctl reload`. A missing or invalid file leaves the current configuration in use.
-A successful reload resets idle timers and preserves keep-awake.
+A successful reload resets idle timers and preserves the manual pause.
 
 Use `vigilctl status` to check timers, step state, and backend warnings.
 
@@ -132,7 +132,7 @@ a different compositor.
 
 Inhibitors are independent. Each action stays blocked until its last
 applicable inhibitor clears, then starts a fresh idle countdown. A manual
-keep-awake request and compositor or logind idle inhibitors cover all actions.
+manual pause and compositor or logind idle inhibitors cover all actions.
 
 ### Power overrides
 
@@ -232,7 +232,7 @@ user service cannot find it on its `PATH`. [DDC display selection](https://www.d
 
 ### Pause automatic actions for a fixed time
 
-Run `vigilctl keep-awake 30m` for a presentation or a timed session. Run
+Run `vigilctl pause 30m` for a presentation or a timed session. Run
 `vigilctl automatic` or left-click the tray icon to end the pause early.
 Right-click the tray icon to see the remaining time, the current mode, and
 any actions paused by activity. When a pause ends, normal activity inhibitors

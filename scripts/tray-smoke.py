@@ -62,36 +62,36 @@ with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
             bus("call", name, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Activate", "ii", "0", "0")
 
         automatic = "Vigil — Automatic (dry-run)"
-        disabled = "Vigil — Disabled — Keep awake (dry-run)"
+        disabled = "Vigil — Paused manually (dry-run)"
         assert bus("get-property", name, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "ItemIsMenu")["data"] is False
         wait_for(lambda: title() == automatic)
         check_menu(automatic)
 
         activate()
         wait_for(lambda: title() == disabled)
-        assert status()["caffeine"]["remaining_seconds"] is None
+        assert status()["pause"]["remaining_seconds"] is None
         check_menu(disabled)
 
         activate()
         wait_for(lambda: title() == automatic)
-        assert status()["caffeine"] is None
+        assert status()["pause"] is None
         check_menu(automatic)
 
-        subprocess.check_call(ctl + ["keep-awake", "1h"])
-        timed = "Vigil — Disabled — Keep awake (60 min remaining) (dry-run)"
+        subprocess.check_call(ctl + ["pause", "1h"])
+        timed = "Vigil — Paused manually (60 min remaining) (dry-run)"
         wait_for(lambda: title() == timed)
         check_menu(timed)
 
         activate()
         wait_for(lambda: title() == automatic)
-        assert status()["caffeine"] is None
+        assert status()["pause"] is None
         daemon.terminate()
         daemon.wait(timeout=5)
         wait_for(lambda: "Unavailable" in title())
         check_menu("Vigil — Unavailable")
         daemon = subprocess.Popen(args)
         wait_for(lambda: "Unavailable" not in title())
-        assert status()["caffeine"] is None
+        assert status()["pause"] is None
         assert tray.poll() is None
         # Simulate an atomic executable replacement without touching installed files.
         replacement = path / "vigilctl.new"
@@ -105,4 +105,4 @@ with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
         if daemon.poll() is None:
             daemon.terminate()
             daemon.wait(timeout=5)
-print("Tray integration passed: activation, read-only menu, shared caffeine state, disconnect/reconnect, executable replacement.")
+print("Tray integration passed: activation, read-only menu, shared pause state, disconnect/reconnect, executable replacement.")

@@ -65,7 +65,24 @@ async fn start() -> Result<(), String> {
     }
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "vigilctl [--socket PATH] COMMAND\n\nstatus [--json]\nexplain display|lock|suspend\ntray\nkeep-awake [DURATION]\nautomatic\ntoggle\nreload\nlock\nsuspend\nwake\nbrightness dim backlight|ddc DEVICE PERCENT\nbrightness restore backlight|ddc DEVICE\n\nDurations: 30s, 20m, 1h, 1d. Keep-awake replaces the current caffeine override.\nOmitted duration lasts until toggled off, automatic, or daemon restart.\nExplicit lock/suspend bypass activity inhibitors; suspend requires confirmed lock."
+            "\
+vigilctl [--socket PATH] COMMAND
+vigilctl --help | --version
+
+status [--json]
+explain display|lock|suspend
+tray
+pause [DURATION]
+automatic
+toggle
+reload
+lock
+suspend
+wake
+brightness dim backlight|ddc DEVICE PERCENT
+brightness restore backlight|ddc DEVICE
+
+See man vigilctl for details."
         );
         return Ok(());
     }
@@ -106,7 +123,7 @@ async fn start() -> Result<(), String> {
         "wake" if args.len() == 1 => Request::Wake,
         "toggle" if args.len() == 1 => Request::Toggle,
         "reload" if args.len() == 1 => Request::Reload,
-        "keep-awake" if args.len() <= 2 => Request::KeepAwake {
+        "pause" | "keep-awake" if args.len() <= 2 => Request::Pause {
             seconds: args.get(1).map(|s| duration(s)).transpose()?,
         },
         _ => return Err("unsupported command or arguments; see --help".into()),
@@ -133,11 +150,11 @@ async fn start() -> Result<(), String> {
                     i.scope
                 );
             }
-            if let Some(caffeine) = &s.caffeine {
+            if let Some(pause) = &s.pause {
                 println!(
-                    "  Keep awake: {}",
-                    caffeine.remaining_seconds.map_or_else(
-                        || "until disabled or restarted".into(),
+                    "  Idle pause: {}",
+                    pause.remaining_seconds.map_or_else(
+                        || "until resumed or the daemon restarts".into(),
                         |n| format!("{n}s remaining")
                     )
                 );
@@ -173,6 +190,20 @@ async fn start() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pause_accepts_both_socket_spellings_and_sends_the_compatible_command() {
+        let pause = Request::Pause { seconds: Some(30) };
+        let wire = serde_json::to_value(&pause).unwrap();
+        assert_eq!(wire["command"], "keep-awake");
+        for command in ["keep-awake", "pause"] {
+            let data = serde_json::json!({ "command": command, "seconds": 30 });
+            assert!(matches!(
+                serde_json::from_value(data),
+                Ok(Request::Pause { seconds: Some(30) })
+            ));
+        }
+    }
+
     #[test]
     fn terminal_output_preserves_names_and_escapes_controls() {
         assert_eq!(

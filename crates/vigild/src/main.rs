@@ -19,7 +19,7 @@ use tokio::{
     time::{Instant, timeout},
 };
 use vigil_core::{
-    ACTIONS, Action, Caffeine, Config, Inhibitor, Policy, PowerSource, Request, Response, Status,
+    ACTIONS, Action, Config, IdlePause, Inhibitor, Policy, PowerSource, Request, Response, Status,
     StepPolicy, Timeouts, Timer,
 };
 
@@ -51,7 +51,7 @@ struct Runtime {
     effective_idle: bool,
     sleeping: bool,
     blanked: bool,
-    caffeine: Caffeine,
+    pause: IdlePause,
     inhibitors_observed_at: u64,
     pending: Option<Pending>,
     cycle: u64,
@@ -83,10 +83,10 @@ impl Runtime {
                 scope: ACTIONS.to_vec(),
             });
         }
-        if self.caffeine.status(now).is_some() {
+        if self.pause.status(now).is_some() {
             list.push(Inhibitor {
-                id: "caffeine".into(),
-                reason: "Keep awake".into(),
+                id: "manual-pause".into(),
+                reason: "Manual pause".into(),
                 scope: ACTIONS.to_vec(),
             });
         }
@@ -104,10 +104,10 @@ impl Runtime {
     }
 
     fn status(&self, now: u64) -> Status {
-        // Report caffeine at the same observation as its effect on the timers.
+        // Report pause at the same observation as its effect on the timers.
         let observed_at = self.inhibitors_observed_at;
-        let mut caffeine = self.caffeine.status(observed_at);
-        if let Some(remaining) = caffeine.as_mut().and_then(|s| s.remaining_seconds.as_mut()) {
+        let mut pause = self.pause.status(observed_at);
+        if let Some(remaining) = pause.as_mut().and_then(|s| s.remaining_seconds.as_mut()) {
             *remaining = remaining.saturating_sub(now.saturating_sub(observed_at));
         }
         let mut health = self.health.clone();
@@ -121,7 +121,7 @@ impl Runtime {
             steps: self.steps.status(now, &self.c.steps),
             health,
             last_action: self.last_action.clone(),
-            caffeine,
+            pause,
         }
     }
     fn begin(&mut self, work: Work, automatic: bool, reply: Option<oneshot::Sender<Response>>) {
@@ -502,7 +502,7 @@ async fn start() -> Result<(), String> {
         effective_idle: false,
         sleeping: false,
         blanked: false,
-        caffeine: Caffeine::default(),
+        pause: IdlePause::default(),
         inhibitors_observed_at: 0,
         pending: None,
         cycle: 0,
@@ -681,25 +681,25 @@ impl Runtime {
                 );
                 self.config_tx.send_replace((self.revision, self.c.clone()));
                 self.observe_inhibitors(now);
-                Ok("Configuration reloaded; idle timers reset, keep-awake preserved".into())
+                Ok("Configuration reloaded; idle timers reset, manual pause preserved".into())
             }
-            Request::KeepAwake { seconds } => {
-                self.caffeine.set(now, seconds)?;
+            Request::Pause { seconds } => {
+                self.pause.set(now, seconds)?;
                 self.observe_inhibitors(now);
-                Ok("Keep awake enabled".into())
+                Ok("Automatic idle actions paused".into())
             }
             Request::Toggle => {
-                self.caffeine.toggle(now);
+                self.pause.toggle(now);
                 self.observe_inhibitors(now);
-                Ok(if self.caffeine.status(now).is_some() {
-                    "Keep awake enabled"
+                Ok(if self.pause.status(now).is_some() {
+                    "Automatic idle actions paused"
                 } else {
                     "Automatic idle handling"
                 }
                 .into())
             }
             Request::Automatic => {
-                self.caffeine.clear();
+                self.pause.clear();
                 self.observe_inhibitors(now);
                 Ok("Automatic idle handling".into())
             }
@@ -933,7 +933,7 @@ mod tests {
             effective_idle: true,
             sleeping: false,
             blanked: false,
-            caffeine: Caffeine::default(),
+            pause: IdlePause::default(),
             inhibitors_observed_at: 0,
             pending: None,
             cycle: 0,
@@ -1076,15 +1076,15 @@ mod tests {
         r.c.timeouts.lock_seconds = 0;
     }
     #[tokio::test]
-    async fn caffeine_replaces_expires_and_preserves_playback() {
+    async fn pause_replaces_expires_and_preserves_playback() {
         let mut r = runtime();
-        r.control(Request::KeepAwake { seconds: Some(10) }, 2000)
+        r.control(Request::Pause { seconds: Some(10) }, 2000)
             .await
             .unwrap();
-        r.control(Request::KeepAwake { seconds: Some(30) }, 2005)
+        r.control(Request::Pause { seconds: Some(30) }, 2005)
             .await
             .unwrap();
-        assert_eq!(r.status(2010).caffeine.unwrap().remaining_seconds, Some(25));
+        assert_eq!(r.status(2010).pause.unwrap().remaining_seconds, Some(25));
         let audio = Inhibitor {
             id: "audio".into(),
             reason: "Playback".into(),
@@ -1093,7 +1093,7 @@ mod tests {
         r.event(Event::Sensors(0, vec![audio], BTreeMap::new()), 2010)
             .await;
         r.tick(2035).await;
-        assert!(r.status(2035).caffeine.is_none());
+        assert!(r.status(2035).pause.is_none());
         assert!(r.status(2035).timers.iter().all(|t| t.blocked));
         r.control(Request::Automatic, 2036).await.unwrap();
         assert_eq!(r.status(2036).inhibitors.len(), 1);
@@ -1123,19 +1123,19 @@ mod tests {
             r.event(Event::Sensors(0, vec![], BTreeMap::new()), 2001)
                 .await;
             assert_eq!(r.status(2002).timers[2].remaining_seconds, 1799);
-            r.control(Request::KeepAwake { seconds: Some(3) }, 2002)
+            r.control(Request::Pause { seconds: Some(3) }, 2002)
                 .await
                 .unwrap();
             if poll {
                 let (reply, response) = oneshot::channel();
                 r.event(Event::Control(Request::Status, reply), 2005).await;
                 let status = response.await.unwrap().status.unwrap();
-                assert!(status.caffeine.is_some());
+                assert!(status.pause.is_some());
                 assert!(status.timers[2].blocked);
             }
             r.tick(2005).await;
             let status = r.status(2007);
-            assert!(status.caffeine.is_none());
+            assert!(status.pause.is_none());
             assert!(!status.timers[2].blocked);
             assert_eq!(status.timers[2].remaining_seconds, 1798);
         }
@@ -1180,7 +1180,7 @@ mod tests {
             if sleeping {
                 r.event(Event::Sleep(true), 2001).await;
             } else {
-                r.control(Request::KeepAwake { seconds: None }, 2001)
+                r.control(Request::Pause { seconds: None }, 2001)
                     .await
                     .unwrap();
             }
@@ -1202,9 +1202,9 @@ mod tests {
         assert_eq!(r.status(2011).timers[2].remaining_seconds, 29);
     }
     #[tokio::test]
-    async fn suspend_requires_lock_completion_and_explicit_request_bypasses_caffeine() {
+    async fn suspend_requires_lock_completion_and_explicit_request_bypasses_pause() {
         let mut r = runtime();
-        r.control(Request::KeepAwake { seconds: None }, 0)
+        r.control(Request::Pause { seconds: None }, 0)
             .await
             .unwrap();
         let (reply, response) = oneshot::channel();
@@ -1328,7 +1328,7 @@ mod tests {
         finish(&mut r, 46).await;
         assert!(r.pending.is_none());
         assert_eq!(r.status(46).timers[2].remaining_seconds, 120);
-        r.control(Request::KeepAwake { seconds: Some(30) }, 46)
+        r.control(Request::Pause { seconds: Some(30) }, 46)
             .await
             .unwrap();
         r.event(Event::Power(0, Err("disconnected".into())), 47)
@@ -1337,7 +1337,7 @@ mod tests {
         assert_eq!(r.power_source, PowerSource::Unknown);
         assert_eq!(status.timers[2].remaining_seconds, 60);
         assert!(status.timers[2].blocked);
-        assert_eq!(status.caffeine.unwrap().remaining_seconds, Some(29));
+        assert_eq!(status.pause.unwrap().remaining_seconds, Some(29));
         assert_eq!(status.health["power"], "disconnected");
         assert_eq!(r.revision, 0);
     }
@@ -1385,12 +1385,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reload_preserves_caffeine_rejects_invalid_config_and_stale_observations() {
+    async fn reload_preserves_pause_rejects_invalid_config_and_stale_observations() {
         let mut r = runtime();
         let dir = std::env::temp_dir().join(format!("vigil-reload-{}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         r.config_file.path = dir.join("config.kdl");
-        r.control(Request::KeepAwake { seconds: None }, 0)
+        r.control(Request::Pause { seconds: None }, 0)
             .await
             .unwrap();
         std::fs::write(
@@ -1400,7 +1400,7 @@ mod tests {
         .unwrap();
         r.control(Request::Reload, 2000).await.unwrap();
         assert_eq!(r.c.timeouts.lock_seconds, 42);
-        assert!(r.status(2000).caffeine.is_some());
+        assert!(r.status(2000).pause.is_some());
         r.event(Event::Sensors(0, vec![], BTreeMap::new()), 2001)
             .await;
         assert!(r.health.contains_key("sensors"));
@@ -1416,13 +1416,13 @@ mod tests {
         let no_locker = r.control(Request::Reload, 2004).await.unwrap_err();
         assert!(no_locker.contains("locker"));
         assert_eq!(r.c.timeouts.lock_seconds, 42);
-        assert!(r.status(2004).caffeine.is_some());
+        assert!(r.status(2004).pause.is_some());
         std::fs::remove_file(&r.config_file.path).unwrap();
         let no_file = r.control(Request::Reload, 2005).await.unwrap_err();
         assert!(no_file.contains("configuration file not found"));
         assert!(no_file.contains(r.config_file.path.to_str().unwrap()));
         assert_eq!(r.c.timeouts.lock_seconds, 42);
-        assert!(r.status(2005).caffeine.is_some());
+        assert!(r.status(2005).pause.is_some());
         assert_eq!(r.revision, 1);
         assert_eq!(r.config_tx.borrow().0, 1);
         std::fs::remove_dir(dir).unwrap();

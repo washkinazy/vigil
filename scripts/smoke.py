@@ -64,26 +64,26 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
             time.sleep(0.05)
         assert status()["dry_run"]
         assert "Suspend:" in call("explain", "suspend")
-        call("keep-awake", "1h")
-        call("keep-awake", "2s")
-        assert 0 < status()["caffeine"]["remaining_seconds"] <= 2
+        call("pause", "1h")
+        call("pause", "2s")
+        assert 0 < status()["pause"]["remaining_seconds"] <= 2
         time.sleep(3)
-        assert status()["caffeine"] is None
+        assert status()["pause"] is None
         call("toggle")
-        assert status()["caffeine"]["remaining_seconds"] is None
+        assert status()["pause"]["remaining_seconds"] is None
         call("toggle")
-        assert status()["caffeine"] is None
+        assert status()["pause"] is None
         # Every concurrent toggle is serialized by the daemon.
         toggles = [subprocess.Popen(ctl + ["toggle"], stdout=subprocess.DEVNULL) for _ in range(10)]
         assert all(p.wait(timeout=10) == 0 for p in toggles)
-        assert status()["caffeine"] is None
-        clients = [subprocess.Popen(ctl + ["keep-awake", "1h"], stdout=subprocess.DEVNULL) for _ in range(10)]
+        assert status()["pause"] is None
+        clients = [subprocess.Popen(ctl + ["pause", "1h"], stdout=subprocess.DEVNULL) for _ in range(10)]
         assert all(p.wait(timeout=10) == 0 for p in clients)
-        assert 3500 < status()["caffeine"]["remaining_seconds"] <= 3600
+        assert 3500 < status()["pause"]["remaining_seconds"] <= 3600
         config.write_text(example.replace('lock at="20m"', 'lock at="off"', 1))
         call("reload")
         current = status()
-        assert current["caffeine"] is not None
+        assert current["pause"] is not None
         assert not next(t for t in current["timers"] if t["action"] == "lock")["enabled"]
         config.write_text("typo #true\n")
         assert subprocess.run(ctl + ["reload"], capture_output=True).returncode != 0
@@ -91,23 +91,28 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
         config.unlink()
         assert subprocess.run(ctl + ["reload"], capture_output=True).returncode != 0
         assert not next(t for t in status()["timers"] if t["action"] == "lock")["enabled"]
-        assert status()["caffeine"] is not None
+        assert status()["pause"] is not None
         config.write_text(example)
         call("reload")
         assert next(t for t in status()["timers"] if t["action"] == "lock")["enabled"]
-        assert status()["caffeine"] is not None
+        assert status()["pause"] is not None
         call("automatic")
-        assert status()["caffeine"] is None
+        assert status()["pause"] is None
+        # Accept the previous command spelling for existing scripts.
+        call("keep-awake")
+        assert status()["pause"]["remaining_seconds"] is None
+        call("automatic")
         for command in ("lock", "suspend"):
             call(command)
             assert status()["last_action"] == f"dry-run: would Action({command.title()})"
         help_text = subprocess.check_output([ctl[0], "--help"], text=True)
-        assert "tray" in help_text.splitlines()
+        assert {"tray", "pause [DURATION]", "See man vigilctl for details."} <= set(help_text.splitlines())
+        assert "keep-awake" not in help_text
         assert "waybar" not in help_text
         for args in [("waybar",), ("waybar", "--watch")]:
             result = subprocess.run(ctl + list(args), capture_output=True, text=True, timeout=5)
             assert result.returncode != 0 and "unsupported command" in result.stderr
-        for args in [("unknown",), ("explain",), ("explain", "invalid"), ("release",), ("keep-awake", "--reason"), ("keep-awake", "--reason", "bad\nlabel"), ("keep-awake", "0"), ("keep-awake", "1h", "--scope", "bad")]:
+        for args in [("unknown",), ("explain",), ("explain", "invalid"), ("release",), ("pause", "--reason"), ("pause", "--reason", "bad\nlabel"), ("pause", "0"), ("pause", "1h", "--scope", "bad")]:
             assert subprocess.run(ctl + list(args), capture_output=True).returncode != 0
         duplicate = subprocess.run(daemon.args, env=env, capture_output=True, text=True, timeout=5)
         assert duplicate.returncode != 0 and "already owns" in duplicate.stderr
@@ -115,4 +120,4 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
         daemon.terminate()
         daemon.wait(timeout=10)
     assert not socket.exists(), "socket must be cleaned on shutdown"
-print("Dry-run integration passed: control, caffeine replacement/expiry, actions, errors, exclusive socket and shutdown.")
+print("Dry-run integration passed: control, pause replacement/expiry, actions, errors, exclusive socket and shutdown.")

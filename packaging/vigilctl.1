@@ -1,0 +1,151 @@
+.TH VIGILCTL 1 "" "Vigil" "User Commands"
+.SH NAME
+vigilctl \- control the Vigil session idle manager
+.SH SYNOPSIS
+.B vigilctl
+.RB [ \-\-socket
+.IR PATH ]
+.I COMMAND
+.RI [ ARGUMENTS ]
+.br
+.B vigilctl
+.B \-\-help
+.br
+.B vigilctl
+.B \-\-version
+.SH DESCRIPTION
+.B vigilctl
+reads Vigil's status, controls its automatic idle policy, and requests
+immediate session actions.
+Run it in the same user session as the Vigil daemon.
+.SH OPTIONS
+.TP
+.BI \-\-socket " PATH"
+Connect to the daemon at the specified Unix socket.
+Place this option before the command.
+The default is
+.IR $XDG_RUNTIME_DIR/vigil/control.sock .
+.TP
+.BR \-h ", " \-\-help
+Show command usage and exit.
+.TP
+.B \-\-version
+Print the client version and exit.
+.SH COMMANDS
+.TP
+.BR status " [\fB\-\-json\fP]"
+Show idle time, active inhibitors, the manual pause, timer and step states,
+and backend warnings.
+Use
+.B \-\-json
+to print machine-readable status, including the
+.B pause
+field. It is null in Automatic mode. While paused it contains
+.BR remaining_seconds ,
+which is null for a pause with no expiration.
+.TP
+.BR explain " \fIdisplay\fP|\fIlock\fP|\fIsuspend\fP"
+Explain why the selected automatic action is waiting, inhibited, done,
+or disabled.
+Use
+.B display
+for screen power.
+.TP
+.B tray
+Run the StatusNotifierItem tray indicator in the foreground.
+It requires a session D-Bus and a panel with a compatible tray.
+Left-click toggles the manual pause.
+Right-click shows the current mode and inhibition reasons.
+The packaged
+.B vigil\-tray.service
+user unit can run the indicator.
+.TP
+.BR pause " [\fIDURATION\fP]"
+Pause Vigil's automatic screen-off, lock, suspend, and named idle steps.
+A new pause replaces any existing manual pause.
+Without a duration the pause lasts until cleared or until the daemon restarts.
+A duration is a positive integer in seconds, or a positive integer with an
+.B s
+(seconds),
+.B m
+(minutes),
+.B h
+(hours), or
+.B d
+(days) suffix.
+For example,
+.B 30m
+means 30 minutes.
+.TP
+.B automatic
+Clear the manual pause and return to automatic idle handling.
+Active activity inhibitors and normal idle countdowns still apply.
+.TP
+.B toggle
+Clear the manual pause if one is active.
+Otherwise, start a pause with no expiration.
+.TP
+.B reload
+Validate and apply the daemon's configuration file.
+A successful reload resets idle timers and preserves the manual pause.
+If the reload fails, the daemon retains its previous configuration.
+.TP
+.B lock
+Run the configured locker immediately, bypassing automatic idle inhibitors.
+.TP
+.B suspend
+Request suspend immediately, bypassing automatic idle inhibitors.
+Vigil requires confirmation that the session is locked before running the
+configured suspend command.
+.TP
+.B wake
+Turn the displays on with the configured screen-off resume command and reset
+the idle countdowns.
+.TP
+.BR "brightness dim" " \fIbacklight\fP|\fIddc\fP \fIDEVICE PERCENT\fP"
+Lower the brightness to the specified percentage of the device's maximum if
+it is currently above that level. Save the previous level before dimming.
+.I PERCENT
+must be an integer from 1 through 100.
+For
+.BR backlight ,
+.I DEVICE
+is a backlight device name and the helper uses
+.BR brightnessctl (1).
+For
+.BR ddc ,
+.I DEVICE
+is a monitor serial number and the helper uses
+.BR ddcutil (1).
+The helper accesses the device directly and needs permission to change its
+brightness. It works without a connection to the Vigil daemon.
+.TP
+.BR "brightness restore" " \fIbacklight\fP|\fIddc\fP \fIDEVICE\fP"
+Restore the level saved by
+.B brightness dim
+for the selected device if its brightness still matches the level set by the
+helper.
+A later manual brightness change is preserved.
+.SH FILES
+.TP
+.I ${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl
+Default daemon configuration.
+.TP
+.I $XDG_RUNTIME_DIR/vigil/
+Default daemon socket and session-local brightness restore state.
+.SH EXIT STATUS
+Zero on success.
+One on invalid arguments, connection failures, or a failed command.
+.SH EXAMPLES
+.TP
+.B vigilctl pause 30m
+Pause automatic idle handling for 30 minutes.
+.TP
+.B vigilctl explain suspend
+Show the suspend timer and its active inhibitors.
+.TP
+.B vigilctl status \-\-json
+Print Vigil's status as JSON.
+.SH SEE ALSO
+.BR systemctl (1),
+.BR systemd\-inhibit (1)

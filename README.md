@@ -1,8 +1,8 @@
 # Vigil
 
-An idle manager with a caffeine switch for Wayland sessions. Vigil handles
+An idle manager for Wayland sessions. Vigil handles
 screen blanking, locking, and suspend, and pauses automatic actions for
-application activity or manual keep-awake.
+application activity or on request.
 
 Vigil requires systemd/logind and a Wayland compositor that exposes
 `ext-idle-notify` v2.
@@ -62,7 +62,8 @@ cargo fetch --locked
 just install
 ```
 
-This installs binaries to `~/.local/bin` and user service files to
+This installs binaries to `~/.local/bin`, the `vigilctl(1)` manual to
+`~/.local/share/man/man1/`, and user service files to
 `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`. Create and check your
 `config.kdl` before starting Vigil. [Configuration guide](docs/configuration.md)
 
@@ -93,24 +94,24 @@ spawn-at-startup "systemctl" "--user" "start" "vigil.service"
 ```sh
 vigilctl status
 vigilctl explain suspend     # show why an action is waiting or inhibited
-vigilctl toggle              # toggle keep-awake
-vigilctl keep-awake 30m      # pause idle actions for 30 minutes
-vigilctl automatic          # turn off keep-awake
+vigilctl toggle              # toggle the manual pause
+vigilctl pause 30m           # pause idle actions for 30 minutes
+vigilctl automatic           # clear the manual pause
 vigilctl reload             # apply configuration changes
 ```
 
-There is one keep-awake switch. A new duration replaces the previous one; toggling
-it off or restarting the daemon clears it. Application activity still applies
-when keep-awake is off. See `vigilctl --help` for all commands.
+Vigil keeps one manual pause. A new pause replaces the previous one. Clearing it
+returns to the usual application activity rules. See `man vigilctl` for command
+details.
 
 Use `vigilctl status --json` for machine-readable status. The `explain` command
 accepts `display`, `lock`, or `suspend`.
 
 For a tray button, start `vigil-tray.service` alongside `vigil.service` and enable
 your panel's tray module. Left-click to switch between **Automatic** and
-**Disabled** (keep awake). Right-click to see the current mode and why any
+**Paused manually**. Right-click to see the current mode and why any
 actions are paused. The tray shows **Unavailable** when it cannot get the
-daemon's status. Use `vigilctl keep-awake 30m` for a timed pause.
+daemon's status. Use `vigilctl pause 30m` for a timed pause.
 If upgrading from a setup that used `vigilctl waybar` or `vigilctl waybar --watch`,
 remove the custom module from your panel configuration and enable its built-in
 tray module.

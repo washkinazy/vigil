@@ -5,10 +5,10 @@ use tokio::sync::mpsc;
 use vigil_core::{ACTIONS, Action, Request, Status, markup};
 
 fn label(s: &Status) -> String {
-    if let Some(caffeine) = &s.caffeine {
-        caffeine.remaining_seconds.map_or_else(
-            || "Disabled — Keep awake".into(),
-            |n| format!("Disabled — Keep awake ({} min remaining)", n.div_ceil(60)),
+    if let Some(pause) = &s.pause {
+        pause.remaining_seconds.map_or_else(
+            || "Paused manually".into(),
+            |n| format!("Paused manually ({} min remaining)", n.div_ceil(60)),
         )
     } else {
         "Automatic".into()
@@ -24,7 +24,9 @@ fn heading(s: &Status) -> String {
 fn inhibition_details(s: &Status) -> Vec<String> {
     let mut lines = Vec::new();
     for inhibitor in &s.inhibitors {
-        if inhibitor.id == "caffeine" || inhibitor.scope.is_empty() {
+        if matches!(inhibitor.id.as_str(), "manual-pause" | "caffeine")
+            || inhibitor.scope.is_empty()
+        {
             continue;
         }
         let actions = if ACTIONS
@@ -68,8 +70,8 @@ struct Indicator {
     commands: mpsc::Sender<Request>,
 }
 impl Indicator {
-    fn keep_awake(&self) -> bool {
-        self.status.as_ref().is_some_and(|s| s.caffeine.is_some())
+    fn is_paused(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.pause.is_some())
     }
     fn label(&self) -> String {
         let Some(status) = &self.status else {
@@ -94,7 +96,7 @@ impl ksni::Tray for Indicator {
         }
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        icons(self.keep_awake(), self.status.is_none())
+        icons(self.is_paused(), self.status.is_none())
     }
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
@@ -250,7 +252,7 @@ mod tests {
             steps: vec![],
             health: Default::default(),
             last_action: None,
-            caffeine: None,
+            pause: None,
         }
     }
     use ksni::Tray;
@@ -311,13 +313,13 @@ mod tests {
             ["Vigil — Automatic", "Suspend inhibited — Spotify"]
         );
 
-        tray.status.as_mut().unwrap().caffeine = Some(vigil_core::CaffeineStatus {
+        tray.status.as_mut().unwrap().pause = Some(vigil_core::PauseStatus {
             remaining_seconds: Some(61),
         });
         assert_eq!(
             menu_labels(&mut tray),
             [
-                "Vigil — Disabled — Keep awake (2 min remaining)",
+                "Vigil — Paused manually (2 min remaining)",
                 "Suspend inhibited — Spotify"
             ]
         );
@@ -355,17 +357,17 @@ mod tests {
         assert_eq!(tray.tool_tip().title, "Vigil — Automatic");
         assert!(tray.tool_tip().description.is_empty());
         let status = tray.status.as_mut().unwrap();
-        status.caffeine = Some(vigil_core::CaffeineStatus {
+        status.pause = Some(vigil_core::PauseStatus {
             remaining_seconds: Some(1800),
         });
         status.inhibitors.push(vigil_core::Inhibitor {
-            id: "caffeine".into(),
-            reason: "Keep awake".into(),
+            id: "manual-pause".into(),
+            reason: "Manual pause".into(),
             scope: vigil_core::ACTIONS.to_vec(),
         });
         assert_eq!(
             tray.tool_tip().title,
-            "Vigil — Disabled — Keep awake (30 min remaining)"
+            "Vigil — Paused manually (30 min remaining)"
         );
         assert!(tray.tool_tip().description.is_empty());
         let status = tray.status.as_mut().unwrap();
