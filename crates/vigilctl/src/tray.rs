@@ -154,6 +154,14 @@ fn icons(disabled: bool, unavailable: bool) -> Vec<ksni::Icon> {
                     48,
                     include_bytes!(concat!("../../../assets/tray/", $name, "-48.argb")).as_slice(),
                 ),
+                (
+                    64,
+                    include_bytes!(concat!("../../../assets/tray/", $name, "-64.argb")).as_slice(),
+                ),
+                (
+                    96,
+                    include_bytes!(concat!("../../../assets/tray/", $name, "-96.argb")).as_slice(),
+                ),
             ]
         };
     }
@@ -326,7 +334,7 @@ mod tests {
             let icons = icons(disabled, unavailable);
             assert_eq!(
                 icons.iter().map(|i| i.width).collect::<Vec<_>>(),
-                [16, 22, 24, 32, 48]
+                [16, 22, 24, 32, 48, 64, 96]
             );
             for icon in icons {
                 assert_eq!(icon.width, icon.height);
