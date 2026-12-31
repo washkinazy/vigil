@@ -125,8 +125,9 @@ Reload keeps the current configuration if the file is missing or invalid. Wait
 for any running action to finish and wake blanked displays before reloading.
 
 The top-level `screen-off`, `lock`, and `suspend` actions measure their
-`at` times from inactivity. The defaults are 15, 20, and 30 minutes
-respectively. Use `at="off"` to disable an automatic action.
+`at` times from inactivity. The example sets them to 15, 20, and 30 minutes
+respectively. If you omit the `lock` block, Vigil uses 20 minutes. Use
+`at="off"` to disable an automatic action.
 Configure both `run` and `resume` for `screen-off`, and `run` for `suspend`,
 even if an automatic timer is disabled. Vigil uses these commands for
 manual wake and suspend as well.
