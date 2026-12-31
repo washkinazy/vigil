@@ -1,4 +1,4 @@
-use super::{Action, ActivityConfig, Config, Fullscreen, duration};
+use super::{Action, ActivityConfig, Config, Fullscreen, IdleStep, duration};
 use kdl::{KdlDocument, KdlEntry, KdlError, KdlNode};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,7 +6,9 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, String> {
         let doc = KdlDocument::parse_v2(text).map_err(syntax_error)?;
         let mut config = Self::default();
-        let mut nodes = unique_nodes(doc.nodes())?;
+        let (steps, nodes): (Vec<_>, Vec<_>) =
+            doc.nodes().iter().partition(|node| name(node) == "step");
+        let mut nodes = unique_nodes(nodes)?;
         let commands = match nodes.remove("general") {
             Some(general) => parse_general(&mut config, block(general)?)?,
             None => BTreeMap::new(),
@@ -19,6 +21,10 @@ impl Config {
                 _ => parse_action(&mut config, node, &commands)?,
             }
         }
+        config.steps = steps
+            .into_iter()
+            .map(|node| parse_step(node, &commands))
+            .collect::<Result<_, _>>()?;
         config.validate()?;
         Ok(config)
     }
@@ -38,7 +44,9 @@ fn name(node: &KdlNode) -> &str {
     node.name().value()
 }
 
-fn unique_nodes(nodes: &[KdlNode]) -> Result<BTreeMap<&str, &KdlNode>, String> {
+fn unique_nodes<'a>(
+    nodes: impl IntoIterator<Item = &'a KdlNode>,
+) -> Result<BTreeMap<&'a str, &'a KdlNode>, String> {
     let mut by_name = BTreeMap::new();
     for node in nodes {
         if by_name.insert(name(node), node).is_some() {
@@ -114,9 +122,7 @@ fn action(value: &str) -> Result<Action, String> {
 fn action_timeout(node: &KdlNode) -> Result<u64, String> {
     if node.ty().is_none()
         && let [entry] = node.entries()
-        && entry.name().is_some_and(|name| name.value() == "at")
-        && entry.ty().is_none()
-        && let Some(value) = entry.value().as_string()
+        && let Some(value) = at_value(entry)
     {
         return seconds(node, value, true);
     }
@@ -124,6 +130,13 @@ fn action_timeout(node: &KdlNode) -> Result<u64, String> {
         "expected exactly one string `at` property on `{}`",
         name(node)
     ))
+}
+
+fn at_value(entry: &KdlEntry) -> Option<&str> {
+    if entry.name().is_some_and(|name| name.value() == "at") && entry.ty().is_none() {
+        return entry.value().as_string();
+    }
+    None
 }
 
 fn scope(node: &KdlNode) -> Result<Vec<Action>, String> {
@@ -295,6 +308,50 @@ fn parse_action(
     Ok(())
 }
 
+fn parse_step(node: &KdlNode, commands: &CommandsByName) -> Result<IdleStep, String> {
+    let invalid = || "expected a step name and exactly one string `at` property".to_string();
+    let [first, second] = node.entries() else {
+        return Err(invalid());
+    };
+    let (selector, at) = if first.name().is_none() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    if node.ty().is_some() || selector.name().is_some() || selector.ty().is_some() {
+        return Err(invalid());
+    }
+    let name = selector
+        .value()
+        .as_string()
+        .ok_or_else(invalid)?
+        .to_string();
+    let at_seconds = seconds(node, at_value(at).ok_or_else(invalid)?, true)?;
+    let children = node
+        .children()
+        .ok_or("step requires a block with a `run` command")?;
+    let mut children = unique_nodes(children.nodes())?;
+    let run = command(
+        children
+            .remove("run")
+            .ok_or("step requires a `run` command")?,
+        commands,
+    )?;
+    let resume = children
+        .remove("resume")
+        .map(|node| command(node, commands))
+        .transpose()?;
+    if let Some((setting, _)) = children.first_key_value() {
+        return Err(format!("unknown step setting `{setting}`"));
+    }
+    Ok(IdleStep {
+        name,
+        at_seconds,
+        run,
+        resume,
+    })
+}
+
 fn power_timeouts(section: &KdlNode) -> Result<BTreeMap<Action, u64>, String> {
     unique_nodes(block(section)?)?
         .into_iter()
@@ -313,6 +370,78 @@ fn power_timeouts(section: &KdlNode) -> Result<BTreeMap<Action, u64>, String> {
 #[cfg(test)]
 mod tests {
     use crate::{Action, Config, Fullscreen, PowerSource, Timeouts};
+
+    #[test]
+    fn named_steps_resolve_commands_and_preserve_declaration_order() {
+        let config = Config::parse(
+            r#"
+            step "second alphabetically" at="4m" {
+                run "dim"
+                resume "restore"
+            }
+            general {
+                command "dim" "brightness-helper" "set" "30%"
+                command "restore" "brightness-helper" "restore"
+            }
+            step "first alphabetically" at="off" { run "dim"; }
+            "#,
+        )
+        .unwrap();
+        let [first, second] = config.steps.as_slice() else {
+            panic!("expected exactly two steps");
+        };
+        assert_eq!(first.name, "second alphabetically");
+        assert_eq!(first.at_seconds, 240);
+        assert_eq!(first.run, ["brightness-helper", "set", "30%"]);
+        assert_eq!(
+            first.resume.as_deref().unwrap(),
+            ["brightness-helper", "restore"]
+        );
+        assert_eq!(second.name, "first alphabetically");
+        assert_eq!(second.at_seconds, 0);
+        assert!(second.resume.is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_named_steps() {
+        for (source, expected) in [
+            (r#"step "" at="1m" { run "cmd"; }"#, "must be nonempty"),
+            (r#"step "a" { run "cmd"; }"#, "step name and exactly one"),
+            (
+                r#"step "a" at=60 { run "cmd"; }"#,
+                "step name and exactly one",
+            ),
+            (
+                r#"step "a" at="1m" at="2m" { run "cmd"; }"#,
+                "step name and exactly one",
+            ),
+            (r#"step "a" at="1m""#, "requires a block"),
+            (r#"step "a" at="1m" { resume "cmd"; }"#, "requires a `run`"),
+            (r#"step "a" at="1m" { run "missing"; }"#, "unknown command"),
+            (
+                r#"step "a" at="1m" { run "cmd"; resume "missing"; }"#,
+                "unknown command",
+            ),
+            (
+                r#"step "a" at="1m" { run "cmd"; run "cmd"; }"#,
+                "duplicate node",
+            ),
+            (
+                r#"step "a" at="1m" { run "cmd"; typo "cmd"; }"#,
+                "unknown step setting",
+            ),
+            (
+                r#"step "a" at="1m" { run "cmd"; }; step "a" at="off" { run "cmd"; }"#,
+                "duplicate step",
+            ),
+        ] {
+            let error = Config::parse(&format!(
+                "general {{ command \"cmd\" \"echo\"; }}\n{source}"
+            ))
+            .unwrap_err();
+            assert!(error.contains(expected), "{source}: {error}");
+        }
+    }
 
     #[test]
     fn app_selectors_match_exactly_and_fold_ascii_case() {

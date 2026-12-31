@@ -20,7 +20,7 @@ use tokio::{
 };
 use vigil_core::{
     ACTIONS, Action, Caffeine, Config, Inhibitor, Policy, PowerSource, Request, Response, Status,
-    Timeouts, Timer,
+    StepPolicy, Timeouts, Timer,
 };
 
 pub enum Event {
@@ -42,6 +42,7 @@ struct Runtime {
     revision: u64,
     dry: bool,
     policy: Policy,
+    steps: StepPolicy,
     power_source: PowerSource,
     sensors: Vec<Inhibitor>,
     health: BTreeMap<String, String>,
@@ -95,6 +96,10 @@ impl Runtime {
         let inhibitors = self.inhibitors(now);
         let timeouts = self.timeouts();
         self.policy.observe_inhibitors(now, &timeouts, &inhibitors);
+        let blocked = inhibitors
+            .iter()
+            .any(|inhibitor| inhibitor.scope.contains(&Action::Display));
+        self.steps.observe_blocked(blocked, now);
         self.inhibitors_observed_at = now;
     }
 
@@ -113,6 +118,7 @@ impl Runtime {
             idle_seconds: self.policy.elapsed(now),
             inhibitors: self.inhibitors(observed_at),
             timers: self.policy.timers(now, &self.timeouts()),
+            steps: self.steps.status(now, &self.c.steps),
             health,
             last_action: self.last_action.clone(),
             caffeine,
@@ -120,6 +126,13 @@ impl Runtime {
     }
     fn begin(&mut self, work: Work, automatic: bool, reply: Option<oneshot::Sender<Response>>) {
         let commands = self.c.commands.clone();
+        let step_command = match work {
+            Work::RunStep(index) => self.c.steps.get(index).map(|step| step.run.clone()),
+            Work::RestoreStep(index) => {
+                self.c.steps.get(index).and_then(|step| step.resume.clone())
+            }
+            _ => None,
+        };
         let dry = self.dry;
         let task = tokio::spawn(async move {
             if dry {
@@ -132,6 +145,10 @@ impl Runtime {
                 }
                 Work::Action(Action::Suspend) => actions::execute(&commands.suspend, 10).await,
                 Work::Wake => actions::execute(&commands.display_on, 5).await,
+                Work::RunStep(_) | Work::RestoreStep(_) => {
+                    let command = step_command.ok_or("missing idle step command")?;
+                    actions::execute_step(&command, 5).await
+                }
             }
         });
         self.pending = Some(Pending {
@@ -155,6 +172,20 @@ impl Runtime {
         let Some(pending) = self.pending.take() else {
             return;
         };
+        let action = match pending.work {
+            Work::Action(action) => Some(action),
+            Work::PrepareSuspend => Some(Action::Suspend),
+            Work::Wake => None,
+            Work::RunStep(index) | Work::RestoreStep(index) => {
+                self.finish_step(
+                    index,
+                    matches!(pending.work, Work::RestoreStep(_)),
+                    result,
+                    now,
+                );
+                return;
+            }
+        };
         if result.is_ok() && matches!(pending.work, Work::PrepareSuspend) {
             if !pending.automatic
                 || (pending.cycle == self.cycle
@@ -170,11 +201,6 @@ impl Runtime {
             }
             return;
         }
-        let action = match pending.work {
-            Work::Action(action) => Some(action),
-            Work::PrepareSuspend => Some(Action::Suspend),
-            Work::Wake => None,
-        };
         match &result {
             Ok(()) => {
                 if let Some(action) = action {
@@ -224,12 +250,45 @@ impl Runtime {
             });
         }
     }
+
+    fn finish_step(&mut self, index: usize, restoring: bool, result: Result<(), String>, now: u64) {
+        let retry = self.c.timeouts.retry_seconds;
+        if restoring {
+            self.steps.finish_restore(index, result.is_ok(), now, retry);
+        } else {
+            self.steps.finish_run(index, result.is_ok(), now, retry);
+        }
+        let Some(step) = self.c.steps.get(index) else {
+            return;
+        };
+        let phase = if restoring { "resume" } else { "run" };
+        let label = format!("step:{}:{phase}", step.name);
+        self.last_action = Some(match result {
+            Ok(()) => {
+                self.health.remove(&label);
+                let outcome = if self.dry {
+                    "dry-run: would"
+                } else {
+                    "Completed"
+                };
+                format!("{outcome} {phase} idle step {}", step.name)
+            }
+            Err(error) => {
+                eprintln!("{}: {}", label.escape_default(), error.escape_default());
+                let status = format!("Failed {phase} idle step {}: {error}", step.name);
+                self.health.insert(label, error);
+                status
+            }
+        });
+    }
 }
 #[derive(Debug, Clone, Copy)]
 enum Work {
     Action(Action),
     PrepareSuspend,
     Wake,
+    RunStep(usize),
+    RestoreStep(usize),
 }
 struct Pending {
     work: Work,
@@ -444,6 +503,7 @@ async fn start() -> Result<(), String> {
         revision: 0,
         dry,
         policy: Policy::new(0),
+        steps: StepPolicy::new(&c.steps, 0),
         power_source: PowerSource::Unknown,
         sensors: vec![],
         health: BTreeMap::from([
@@ -505,21 +565,48 @@ async fn start() -> Result<(), String> {
         // An interrupted display command may already have switched the outputs off.
         r.blanked |= matches!(pending.work, Work::Action(Action::Display));
     }
-    if r.blanked && !r.dry {
-        let _ = actions::execute(&r.c.commands.display_on, 5).await;
-    }
     drop(r.idle_hint_tx);
-    let _ = idle_hint_task.await;
+    let cleanup = async {
+        if r.dry {
+            return;
+        }
+        if r.blanked {
+            let _ = actions::execute(&r.c.commands.display_on, 5).await;
+        }
+        let restore = async {
+            for index in r.steps.owned() {
+                if let Some(step) = r.c.steps.get(index)
+                    && let Some(command) = &step.resume
+                    && let Err(error) = actions::execute_step(command, 5).await
+                {
+                    eprintln!(
+                        "step:{}:resume during shutdown: {}",
+                        step.name.escape_default(),
+                        error.escape_default()
+                    );
+                }
+            }
+        };
+        if timeout(Duration::from_secs(4), restore).await.is_err() {
+            eprintln!("timed out restoring idle steps during shutdown");
+        }
+    };
+    let _ = tokio::join!(cleanup, idle_hint_task);
     let _ = std::fs::remove_file(path);
     Ok(())
 }
 
 impl Runtime {
+    fn reset_idle_cycle(&mut self, now: u64) {
+        self.policy.activity(now);
+        self.steps.activity(now);
+        self.cycle += 1;
+    }
+
     fn input(&mut self, idle: bool, now: u64) {
         self.input_idle = idle;
         if !idle {
-            self.policy.activity(now);
-            self.cycle += 1;
+            self.reset_idle_cycle(now);
         }
     }
     fn explain(&self, action: Action, now: u64) -> String {
@@ -581,6 +668,9 @@ impl Runtime {
             Request::Status => Ok("status".into()),
             Request::Explain { action } => Ok(self.explain(action, now)),
             Request::Reload => {
+                if self.steps.owned().next().is_some() {
+                    return Err("Restore the active idle steps before reloading".into());
+                }
                 let next = self.config_file.load()?.unwrap_or_default();
                 if self.pending.is_some() || self.blanked {
                     return Err(
@@ -588,6 +678,8 @@ impl Runtime {
                     );
                 }
                 self.c = next;
+                self.steps = StepPolicy::new(&self.c.steps, now);
+                self.health.retain(|key, _| !key.starts_with("step:"));
                 if !self.c.has_power_overrides() {
                     self.power_source = PowerSource::Unknown;
                     self.health.remove("power");
@@ -657,8 +749,7 @@ impl Runtime {
             Event::Sleep(preparing) | Event::SleepSnapshot(preparing) => {
                 self.sleeping = preparing;
                 if !preparing {
-                    self.policy.activity(now);
-                    self.cycle += 1;
+                    self.reset_idle_cycle(now);
                     self.wake_requested = true;
                 }
             }
@@ -696,8 +787,7 @@ impl Runtime {
                 if let Some(work) = work {
                     if self.pending.is_none() {
                         if matches!(work, Work::Wake) {
-                            self.policy.activity(now);
-                            self.cycle += 1;
+                            self.reset_idle_cycle(now);
                         }
                         self.begin(work, false, Some(reply));
                     } else {
@@ -746,6 +836,7 @@ impl Runtime {
         // Resumed means input is still active until the next one-second idle event.
         if !self.input_idle {
             self.policy.activity(now);
+            self.steps.refresh_activity(now);
         }
         self.observe_inhibitors(now);
         self.update_idle_hint(now);
@@ -761,16 +852,22 @@ impl Runtime {
             return;
         }
         let timers = self.policy.timers(now, &self.timeouts());
-        if self.wake_requested
+        let needs_wake = self.wake_requested
             || (self.blanked
                 && (!self.input_idle
                     || timers
                         .iter()
-                        .any(|t| t.action == Action::Display && t.blocked)))
-        {
-            if now >= self.wake_retry_at {
-                self.begin(Work::Wake, false, None);
-            }
+                        .any(|t| t.action == Action::Display && t.blocked)));
+        if needs_wake && now >= self.wake_retry_at {
+            self.begin(Work::Wake, false, None);
+            return;
+        }
+        if let Some(index) = self.steps.next_restore(now) {
+            self.steps.start_restore(index);
+            self.begin(Work::RestoreStep(index), true, None);
+            return;
+        }
+        if needs_wake {
             return;
         }
         if let Some(timer) = timers
@@ -783,6 +880,14 @@ impl Runtime {
                 Work::Action(timer.action)
             };
             self.begin(work, true, None);
+            return;
+        }
+        if self.input_idle
+            && let Some(index) = self.steps.next_run(now, &self.c.steps)
+            && let Some(step) = self.c.steps.get(index)
+        {
+            self.steps.start_run(index, step.resume.is_some());
+            self.begin(Work::RunStep(index), true, None);
         }
     }
 }
@@ -790,6 +895,7 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vigil_core::StepState;
 
     #[tokio::test]
     async fn control_rejects_incomplete_and_oversized_frames() {
@@ -822,6 +928,7 @@ mod tests {
             revision: 0,
             dry: true,
             policy: Policy::new(0),
+            steps: StepPolicy::new(&[], 0),
             power_source: PowerSource::Unknown,
             sensors: vec![],
             health: BTreeMap::new(),
@@ -846,6 +953,124 @@ mod tests {
         let result = (&mut r.pending.as_mut().unwrap().task).await.unwrap();
         r.finished(result, now);
     }
+    fn step_runtime(text: &str) -> Runtime {
+        let mut r = runtime();
+        r.c = Config::parse(text).unwrap();
+        r.steps = StepPolicy::new(&r.c.steps, 0);
+        r
+    }
+
+    #[tokio::test]
+    async fn named_steps_follow_builtin_ties_and_restore_in_reverse_run_order() {
+        let mut r = step_runtime(
+            r#"
+            general { command "noop" "/bin/true"; }
+            screen-off at="off"
+            lock at="2s"
+            suspend at="off"
+            step "later" at="3s" { run "noop"; resume "noop"; }
+            step "earlier" at="2s" { run "noop"; resume "noop"; }
+            "#,
+        );
+        r.tick(2).await;
+        assert!(matches!(
+            r.pending.as_ref().unwrap().work,
+            Work::Action(Action::Lock)
+        ));
+        finish(&mut r, 2).await;
+        r.tick(2).await;
+        assert!(matches!(r.pending.as_ref().unwrap().work, Work::RunStep(1)));
+        finish(&mut r, 2).await;
+        assert_eq!(r.status(2).steps[1].state, StepState::Active);
+        r.tick(3).await;
+        assert!(matches!(r.pending.as_ref().unwrap().work, Work::RunStep(0)));
+        finish(&mut r, 3).await;
+        assert_eq!(r.status(3).steps[0].state, StepState::Active);
+        let error = r.control(Request::Reload, 3).await.unwrap_err();
+        assert!(error.contains("Restore the active idle steps"));
+
+        r.event(Event::InputIdle(false), 4).await;
+        r.tick(4).await;
+        assert!(matches!(
+            r.pending.as_ref().unwrap().work,
+            Work::RestoreStep(0)
+        ));
+        finish(&mut r, 4).await;
+        r.tick(4).await;
+        assert!(matches!(
+            r.pending.as_ref().unwrap().work,
+            Work::RestoreStep(1)
+        ));
+        finish(&mut r, 4).await;
+        assert_eq!(r.status(4).steps[1].state, StepState::Waiting);
+        r.tick(10).await;
+        assert_eq!(r.status(10).steps[1].remaining_seconds, 2);
+        assert!(r.pending.is_none());
+    }
+
+    #[tokio::test]
+    async fn short_display_inhibitor_stales_running_step_and_cleanup_retry_allows_lock() {
+        let mut r = step_runtime(
+            r#"
+            general {
+                command "noop" "/bin/true"
+                retry "5s"
+            }
+            screen-off at="off"
+            lock at="4s"
+            suspend at="off"
+            step "dim" at="1s" { run "noop"; resume "noop"; }
+            "#,
+        );
+        let event = |scope: Vec<Action>| {
+            Event::Sensors(
+                0,
+                scope
+                    .into_iter()
+                    .map(|action| Inhibitor {
+                        id: "fixture".into(),
+                        reason: "Fixture".into(),
+                        scope: vec![action],
+                    })
+                    .collect(),
+                BTreeMap::new(),
+            )
+        };
+        r.event(event(vec![Action::Suspend]), 0).await;
+        r.tick(1).await;
+        assert!(matches!(r.pending.as_ref().unwrap().work, Work::RunStep(0)));
+        r.event(event(vec![Action::Display]), 2).await;
+        r.event(event(vec![]), 2).await;
+        finish(&mut r, 2).await;
+        assert_eq!(r.status(2).steps[0].state, StepState::RestorePending);
+        r.tick(2).await;
+        assert!(matches!(
+            r.pending.as_ref().unwrap().work,
+            Work::RestoreStep(0)
+        ));
+        let _ = (&mut r.pending.as_mut().unwrap().task).await.unwrap();
+        r.finished(Err("restore fixture failure".into()), 2);
+        assert_eq!(
+            r.status(2).health["step:dim:resume"],
+            "restore fixture failure"
+        );
+        r.tick(3).await;
+        assert!(r.pending.is_none());
+        r.tick(4).await;
+        assert!(matches!(
+            r.pending.as_ref().unwrap().work,
+            Work::Action(Action::Lock)
+        ));
+        finish(&mut r, 4).await;
+        r.tick(7).await;
+        assert!(matches!(
+            r.pending.as_ref().unwrap().work,
+            Work::RestoreStep(0)
+        ));
+        finish(&mut r, 7).await;
+        assert!(!r.status(7).health.contains_key("step:dim:resume"));
+    }
+
     fn only_suspend(r: &mut Runtime) {
         r.c.timeouts.display_seconds = 0;
         r.c.timeouts.lock_seconds = 0;

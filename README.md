@@ -150,6 +150,51 @@ on-battery {
 }
 ```
 
+### Named idle steps
+
+A top-level `step` runs a named command after its `at` timeout. An optional
+`resume` command reverses the step when input returns, the system resumes from
+sleep, or a display inhibitor takes effect. Use `at="off"` to disable a step.
+Steps use the `screen-off` inhibitor scope, so a suspend-only inhibitor still
+allows dimming. A successful step runs once per idle period. The last display
+inhibitor clearing starts a fresh countdown. The daemon attempts cleanup in
+reverse order when several steps have run.
+
+For a built-in backlight, use its device name from
+`brightnessctl --class=backlight --list`. Add the two commands to your existing
+`general` block and add the step at the top level. Replace `intel_backlight`
+with your device name.
+
+```kdl
+general {
+    command "dim-display" "vigilctl" "brightness" "dim" "backlight" "intel_backlight" "20"
+    command "restore-display" "vigilctl" "brightness" "restore" "backlight" "intel_backlight"
+}
+
+step "dim" at="4m" {
+    run "dim-display"
+    resume "restore-display"
+}
+```
+
+For an external DDC/CI monitor, use `ddc` in place of `backlight` and use its
+unique serial number from `ddcutil detect` in place of the device name. The helper
+needs `brightnessctl` or `ddcutil` with access to the selected device.
+It saves the previous brightness, dims only when the display is brighter than
+the target, and restores the saved level only while the display is still at the
+dimmed level. Configure one brightness step per device, since the helper keeps
+one snapshot for each device. Use the full path to `vigilctl` if the service
+cannot find it on its `PATH`. [Brightnessctl](https://github.com/Hummer12007/brightnessctl) ·
+[DDC display selection](https://www.ddcutil.com/display_selection/)
+
+Run and resume commands should finish their changes before exiting. With a
+`resume` command configured, Vigil also attempts cleanup if a run fails or
+the daemon shuts down normally. The resume command should tolerate an incomplete
+run and repeated calls. After an abrupt daemon stop, the brightness helper's
+restore command can recover its saved level for the current login session.
+If a step is still active, wake the session and let it restore before reloading.
+Use `vigilctl status` to check step state and errors.
+
 ### Per-app playback inhibition
 
 Use an `app` rule in `activity` to override the playback scope for a specific

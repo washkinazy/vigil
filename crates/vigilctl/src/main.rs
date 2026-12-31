@@ -1,3 +1,4 @@
+mod brightness;
 mod tray;
 mod watcher;
 use std::{path::PathBuf, time::Duration};
@@ -64,7 +65,7 @@ async fn start() -> Result<(), String> {
     }
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "vigilctl [--socket PATH] COMMAND\n\nstatus [--json]\nexplain display|lock|suspend\ntray\nkeep-awake [DURATION]\nautomatic\ntoggle\nreload\nlock\nsuspend\nwake\n\nDurations: 30s, 20m, 1h, 1d. Keep-awake replaces the current caffeine override.\nOmitted duration lasts until toggled off, automatic, or daemon restart.\nExplicit lock/suspend bypass activity inhibitors; suspend requires confirmed lock."
+            "vigilctl [--socket PATH] COMMAND\n\nstatus [--json]\nexplain display|lock|suspend\ntray\nkeep-awake [DURATION]\nautomatic\ntoggle\nreload\nlock\nsuspend\nwake\nbrightness dim backlight|ddc DEVICE PERCENT\nbrightness restore backlight|ddc DEVICE\n\nDurations: 30s, 20m, 1h, 1d. Keep-awake replaces the current caffeine override.\nOmitted duration lasts until toggled off, automatic, or daemon restart.\nExplicit lock/suspend bypass activity inhibitors; suspend requires confirmed lock."
         );
         return Ok(());
     }
@@ -76,6 +77,9 @@ async fn start() -> Result<(), String> {
         .first()
         .map(String::as_str)
         .ok_or("a command is required; see --help")?;
+    if cmd == "brightness" {
+        return brightness::run(&args[1..]).await;
+    }
     let socket_path = || match socket {
         Some(path) => Ok(path),
         None => std::env::var_os("XDG_RUNTIME_DIR")
@@ -142,6 +146,15 @@ async fn start() -> Result<(), String> {
                 println!(
                     "  {:?}: enabled={} inhibited={} completed={} remaining={}s",
                     t.action, t.enabled, t.blocked, t.completed, t.remaining_seconds
+                );
+            }
+            for step in &s.steps {
+                println!(
+                    "  Step {}: {:?} inhibited={} remaining={}s",
+                    terminal_label(&step.name),
+                    step.state,
+                    step.blocked,
+                    step.remaining_seconds
                 );
             }
             for (k, v) in s.health {

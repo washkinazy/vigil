@@ -1,8 +1,11 @@
 //! Deterministic idle policy, configuration, and local control protocol.
 mod config;
+mod steps;
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub use steps::{StepPolicy, StepState, StepStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,8 +22,17 @@ pub struct Config {
     pub activity: ActivityConfig,
     pub commands: Commands,
     pub session: SessionConfig,
+    pub steps: Vec<IdleStep>,
     ac_timeouts: BTreeMap<Action, u64>,
     battery_timeouts: BTreeMap<Action, u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IdleStep {
+    pub name: String,
+    pub at_seconds: u64,
+    pub run: Vec<String>,
+    pub resume: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,11 +167,30 @@ impl Config {
         {
             return Err("lock-unit must name a systemd notify service".into());
         }
-        for argv in self.commands.lock_command.iter().chain([
-            &self.commands.display_on,
-            &self.commands.display_off,
-            &self.commands.suspend,
-        ]) {
+        let mut names = BTreeSet::new();
+        for step in &self.steps {
+            if step.name.is_empty() {
+                return Err("step names must be nonempty".into());
+            }
+            if !names.insert(&step.name) {
+                return Err(format!("duplicate step `{}`", step.name));
+            }
+        }
+        for argv in self
+            .commands
+            .lock_command
+            .iter()
+            .chain([
+                &self.commands.display_on,
+                &self.commands.display_off,
+                &self.commands.suspend,
+            ])
+            .chain(
+                self.steps
+                    .iter()
+                    .flat_map(|step| std::iter::once(&step.run).chain(&step.resume)),
+            )
+        {
             if argv.is_empty() || argv[0].is_empty() {
                 return Err("action commands must have a nonempty executable".into());
             }
@@ -389,6 +420,8 @@ pub struct Status {
     pub idle_seconds: u64,
     pub inhibitors: Vec<Inhibitor>,
     pub timers: Vec<Timer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StepStatus>,
     pub health: BTreeMap<String, String>,
     pub last_action: Option<String>,
     pub caffeine: Option<CaffeineStatus>,
