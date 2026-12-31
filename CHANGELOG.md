@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/washkinazy/vigil/compare/v0.9.0...v0.9.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* recover idle scheduling after a missed logind resume ([#41](https://github.com/washkinazy/vigil/issues/41)) ([b8105d9](https://github.com/washkinazy/vigil/commit/b8105d92be581e39a56d3e107174d5dcdf56b336))
+
 ## [0.9.0](https://github.com/washkinazy/vigil/compare/v0.8.1...v0.9.0) (2026-12-30)
 
 
