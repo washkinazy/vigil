@@ -21,6 +21,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    # Keep COPR paused unless publishing is explicitly enabled for this repository.
+    if: ${{ vars.COPR_PUBLISH_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:45
     timeout-minutes: 15
