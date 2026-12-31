@@ -56,8 +56,14 @@ fn block(node: &KdlNode) -> Result<&[KdlNode], String> {
 }
 
 fn arguments(node: &KdlNode) -> Result<&[KdlEntry], String> {
+    if node.children().is_some() {
+        return Err(format!("expected plain arguments on `{}`", name(node)));
+    }
+    positional_entries(node)
+}
+
+fn positional_entries(node: &KdlNode) -> Result<&[KdlEntry], String> {
     if node.ty().is_some()
-        || node.children().is_some()
         || node
             .entries()
             .iter()
@@ -201,7 +207,16 @@ fn parse_general(config: &mut Config, nodes: &[KdlNode]) -> Result<CommandsByNam
 }
 
 fn parse_activity(activity: &mut ActivityConfig, nodes: &[KdlNode]) -> Result<(), String> {
-    for (name, node) in unique_nodes(nodes)? {
+    let mut settings = BTreeSet::new();
+    for node in nodes {
+        let name = name(node);
+        if name == "app" {
+            parse_app_rule(activity, node)?;
+            continue;
+        }
+        if !settings.insert(name) {
+            return Err(format!("duplicate node `{name}`"));
+        }
         match name {
             "poll" => activity.poll_seconds = seconds(node, string_argument(node)?, false)?,
             "audio" => activity.audio = bool_argument(node)?,
@@ -218,6 +233,38 @@ fn parse_activity(activity: &mut ActivityConfig, nodes: &[KdlNode]) -> Result<()
                 };
             }
             _ => return Err(format!("unknown activity setting `{name}`")),
+        }
+    }
+    Ok(())
+}
+
+fn parse_app_rule(activity: &mut ActivityConfig, node: &KdlNode) -> Result<(), String> {
+    let selectors = positional_entries(node)?;
+    if selectors.is_empty() {
+        return Err("`app` requires at least one selector".into());
+    }
+    let Some([inhibit]) = node.children().map(KdlDocument::nodes) else {
+        return Err("`app` requires exactly one `inhibit` node".into());
+    };
+    if name(inhibit) != "inhibit" {
+        return Err(format!("unknown app setting `{}`", name(inhibit)));
+    }
+    let scope = scope(inhibit)?;
+    if scope.is_empty() {
+        return Err("`inhibit` requires at least one action".into());
+    }
+    for entry in selectors {
+        let selector = entry
+            .value()
+            .as_string()
+            .filter(|s| !s.is_empty())
+            .ok_or("app selectors must be nonempty strings")?;
+        if activity
+            .app_rules
+            .insert(selector.to_ascii_lowercase(), scope.clone())
+            .is_some()
+        {
+            return Err(format!("duplicate app selector `{selector}`"));
         }
     }
     Ok(())
@@ -266,6 +313,71 @@ fn power_timeouts(section: &KdlNode) -> Result<BTreeMap<Action, u64>, String> {
 #[cfg(test)]
 mod tests {
     use crate::{Action, Config, Fullscreen, PowerSource, Timeouts};
+
+    #[test]
+    fn app_selectors_match_exactly_and_fold_ascii_case() {
+        let config = Config::parse(
+            r#"
+            activity {
+                app "spotify" "com.spotify.Client" { inhibit "suspend"; }
+                recording #false
+                app "MÉdia" { inhibit "screen-off" "lock"; }
+            }
+            "#,
+        )
+        .unwrap();
+        let activity = config.activity;
+        for alias in ["Spotify", "COM.SPOTIFY.CLIENT"] {
+            assert_eq!(
+                activity.app_scope(alias),
+                Some([Action::Suspend].as_slice())
+            );
+        }
+        assert_eq!(
+            activity.app_scope("mÉDIA"),
+            Some([Action::Display, Action::Lock].as_slice())
+        );
+        for unmatched in ["spotify.helper", " spotify", "Spotify ", "média"] {
+            assert_eq!(activity.app_scope(unmatched), None);
+        }
+        assert_eq!(activity.app_scopes().count(), 3);
+        assert!(!activity.recording);
+        assert_eq!(Config::default().activity.app_scopes().count(), 0);
+    }
+
+    #[test]
+    fn rejects_invalid_app_rules() {
+        for (rule, expected) in [
+            (r#"app { inhibit "lock"; }"#, "at least one selector"),
+            (r#"app "" { inhibit "lock"; }"#, "nonempty strings"),
+            (r#"app 5 { inhibit "lock"; }"#, "nonempty strings"),
+            (r#"app id="spotify" { inhibit "lock"; }"#, "plain arguments"),
+            (r#"app "spotify""#, "exactly one `inhibit`"),
+            (r#"app "spotify" {}"#, "exactly one `inhibit`"),
+            (r#"app "spotify" { lock "lock"; }"#, "unknown app setting"),
+            (r#"app "spotify" { inhibit; }"#, "at least one action"),
+            (r#"app "spotify" { inhibit "typo"; }"#, "unknown action"),
+            (
+                r#"app "spotify" { inhibit "lock" "lock"; }"#,
+                "duplicate action",
+            ),
+            (
+                r#"app "spotify" { inhibit "lock"; inhibit "suspend"; }"#,
+                "exactly one `inhibit`",
+            ),
+            (
+                r#"app "spotify" "SPOTIFY" { inhibit "lock"; }"#,
+                "duplicate app selector",
+            ),
+            (
+                r#"app "spotify" { inhibit "lock"; }; app "Spotify" { inhibit "suspend"; }"#,
+                "duplicate app selector",
+            ),
+        ] {
+            let error = Config::parse(&format!("activity {{ {rule}; }}")).unwrap_err();
+            assert!(error.contains(expected), "{rule}: {error}");
+        }
+    }
 
     #[test]
     fn resolves_named_commands_and_inherits_each_power_timeout() {

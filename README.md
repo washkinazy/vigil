@@ -131,9 +131,32 @@ on-battery {
 }
 ```
 
+### Per-app playback inhibition
+
+Use an `app` rule in `activity` to override the playback scope for a specific
+application. While Spotify is playing, this rule delays automatic suspend but
+still lets the screen turn off and the session lock.
+
+```kdl
+activity {
+    app "spotify" "com.spotify.Client" {
+        inhibit "suspend"
+    }
+}
+```
+
+Each string after `app` is an alias for the same rule. Matching is exact and
+ASCII case-insensitive. For PipeWire playback, Vigil checks the application ID,
+process binary, then application name and uses the first matching alias. For
+MPRIS, use the part of the bus name after `org.mpris.MediaPlayer2.`, including
+any instance suffix. Unmatched playback uses `audio-scope` or `media-scope`.
+Recording and other active inhibitors still apply their own scopes.
+If PipeWire is unavailable, Vigil combines the scopes of its enabled playback
+and recording sources until it reconnects.
+
 ## Idle behavior
 
-- PipeWire playback/recording and MPRIS playback pause all automatic actions.
+- PipeWire playback/recording and MPRIS playback pause all automatic actions by default.
 - To opt in to fullscreen detection, put `fullscreen "geometry"` in `activity`. It
   approximates fullscreen from visible Niri window geometry and can mistake
   borderless windows for fullscreen.

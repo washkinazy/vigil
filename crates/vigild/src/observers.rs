@@ -17,6 +17,24 @@ use zbus::{Connection, MatchRule, MessageStream, Proxy, message::Type};
 type Update = (&'static str, Vec<Inhibitor>, Option<String>);
 type Sender = mpsc::Sender<Update>;
 const LIMIT: usize = 8 * 1024 * 1024;
+const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
+
+fn unavailable_pipewire(c: &ActivityConfig) -> Inhibitor {
+    let scope = ACTIONS
+        .into_iter()
+        .filter(|action| {
+            (c.audio
+                && (c.audio_scope.contains(action)
+                    || c.app_scopes().any(|scope| scope.contains(action))))
+                || (c.recording && c.recording_scope.contains(action))
+        })
+        .collect();
+    Inhibitor {
+        id: "degraded:pipewire".into(),
+        reason: "Audio state unavailable".into(),
+        scope,
+    }
+}
 
 pub fn start(tx: mpsc::UnboundedSender<Event>, mut config: watch::Receiver<(u64, Config)>) {
     tokio::spawn(async move {
@@ -70,11 +88,7 @@ pub fn start(tx: mpsc::UnboundedSender<Event>, mut config: watch::Receiver<(u64,
                             if let Some(error) = error {
                                 health.insert((*name).into(), error.clone());
                                 if *name == "pipewire" && (c.activity.audio || c.activity.recording) {
-                                    all.push(Inhibitor {
-                                        id: "degraded:pipewire".into(),
-                                        reason: "Audio state unavailable".into(),
-                                        scope: ACTIONS.into_iter().filter(|a| (c.activity.audio && c.activity.audio_scope.contains(a)) || (c.activity.recording && c.activity.recording_scope.contains(a))).collect(),
-                                    });
+                                    all.push(unavailable_pipewire(&c.activity));
                                 }
                             }
                         }
@@ -214,14 +228,14 @@ fn media_state(
     let mut errors = Vec::new();
     for (name, player) in players {
         match &player.playback {
-            Ok(status) if status == "Playing" => list.push(Inhibitor {
-                id: format!("mpris:{name}"),
-                reason: format!(
-                    "Media playing: {}",
-                    name.trim_start_matches("org.mpris.MediaPlayer2.")
-                ),
-                scope: c.media_scope.clone(),
-            }),
+            Ok(status) if status == "Playing" => {
+                let selector = name.strip_prefix(MPRIS_PREFIX).unwrap_or(name);
+                list.push(Inhibitor {
+                    id: format!("mpris:{name}"),
+                    reason: format!("Media playing: {selector}"),
+                    scope: c.app_scope(selector).unwrap_or(&c.media_scope).to_vec(),
+                });
+            }
             Ok(_) => {}
             Err(error) => errors.push(format!("{name}: {error}")),
         }
@@ -253,7 +267,7 @@ async fn mpris_on_bus(tx: &Sender, c: &ActivityConfig, bus: Connection) -> Resul
     // Subscribe before the initial snapshot so lifecycle changes are not lost.
     let mut players = BTreeMap::new();
     for name in dbus.list_names().await.map_err(|e| e.to_string())? {
-        if !name.as_str().starts_with("org.mpris.MediaPlayer2.") {
+        if !name.as_str().starts_with(MPRIS_PREFIX) {
             continue;
         }
         // A player may disappear between listing names and resolving its owner.
@@ -294,7 +308,7 @@ async fn mpris_on_bus(tx: &Sender, c: &ActivityConfig, bus: Connection) -> Resul
                     let message = message.ok_or("D-Bus owner signal stream ended")?;
                     let args = message.args().map_err(|e| e.to_string())?;
                     let name = args.name().as_str();
-                    if !name.starts_with("org.mpris.MediaPlayer2.") { continue; }
+                    if !name.starts_with(MPRIS_PREFIX) { continue; }
                     let old = args.old_owner().as_ref().map(|o| o.as_str());
                     let new = args.new_owner().as_ref().map(|o| o.as_str());
                     if let Some(player) = players.get(name) {
@@ -482,6 +496,123 @@ async fn external(tx: &Sender, c: &ActivityConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vigil_core::{Action, Policy};
+
+    #[test]
+    fn app_scope_composes_across_pipewire_and_mpris_until_both_release() {
+        let c = Config::parse(
+            r#"
+            activity {
+                media-scope "screen-off" "lock"
+                app "spotify" "com.spotify.Client" { inhibit "suspend"; }
+            }
+            "#,
+        )
+        .unwrap();
+        let mut pipewire = PipeWireState::default();
+        pipewire
+            .apply(&json!([
+                {
+                    "id": 1,
+                    "type": "PipeWire:Interface:Node",
+                    "info": {
+                        "state": "running",
+                        "props": {
+                            "media.class": "Stream/Output/Audio",
+                            "application.id": "com.spotify.Client"
+                        }
+                    }
+                },
+                {
+                    "id": 2,
+                    "type": "PipeWire:Interface:Link",
+                    "info": {"state": "active", "input-node-id": 3, "output-node-id": 1}
+                }
+            ]))
+            .unwrap();
+        let spotify = format!("{MPRIS_PREFIX}Spotify");
+        let other = format!("{MPRIS_PREFIX}Spotify.instance1");
+        let mut players = BTreeMap::from([
+            (
+                spotify.clone(),
+                MediaPlayer {
+                    owner: ":1.1".into(),
+                    playback: Ok("Playing".into()),
+                },
+            ),
+            (
+                other.clone(),
+                MediaPlayer {
+                    owner: ":1.2".into(),
+                    playback: Ok("Playing".into()),
+                },
+            ),
+        ]);
+        let (media, error) = media_state(&players, &c.activity);
+        assert!(error.is_none());
+        let fallback = media.iter().find(|i| i.id == format!("mpris:{other}"));
+        assert_eq!(fallback.unwrap().scope, [Action::Display, Action::Lock]);
+        players.remove(&other);
+
+        let mut policy = Policy::new(0);
+        let mut both = pipewire.inhibitors(&c.activity);
+        both.extend(media_state(&players, &c.activity).0);
+        assert_eq!(both.len(), 2);
+        assert!(both.iter().all(|i| i.scope == [Action::Suspend]));
+        policy.observe_inhibitors(100, &c.timeouts, &both);
+        let blocked = |policy: &Policy, now| {
+            policy
+                .timers(now, &c.timeouts)
+                .into_iter()
+                .filter(|timer| timer.blocked)
+                .map(|timer| timer.action)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(blocked(&policy, 100), [Action::Suspend]);
+
+        pipewire.apply(&json!([{"id": 2, "info": null}])).unwrap();
+        assert!(pipewire.inhibitors(&c.activity).is_empty());
+        let (media, _) = media_state(&players, &c.activity);
+        policy.observe_inhibitors(150, &c.timeouts, &media);
+        assert_eq!(blocked(&policy, 150), [Action::Suspend]);
+
+        players.get_mut(&spotify).unwrap().playback = Ok("Paused".into());
+        let (media, _) = media_state(&players, &c.activity);
+        assert!(media.is_empty());
+        policy.observe_inhibitors(200, &c.timeouts, &media);
+        assert!(blocked(&policy, 200).is_empty());
+        let suspend = policy
+            .timers(200, &c.timeouts)
+            .into_iter()
+            .find(|timer| timer.action == Action::Suspend)
+            .unwrap();
+        assert_eq!(suspend.remaining_seconds, c.timeouts.suspend_seconds);
+    }
+
+    #[test]
+    fn unavailable_pipewire_combines_only_sources_that_are_enabled() {
+        let mut c = Config::parse(
+            r#"
+            activity {
+                audio-scope "screen-off"
+                recording-scope "lock"
+                app "spotify" { inhibit "suspend"; }
+            }
+            "#,
+        )
+        .unwrap()
+        .activity;
+        assert_eq!(unavailable_pipewire(&c).scope, ACTIONS);
+        c.recording = false;
+        assert_eq!(
+            unavailable_pipewire(&c).scope,
+            [Action::Display, Action::Suspend]
+        );
+        c.recording = true;
+        c.audio = false;
+        assert_eq!(unavailable_pipewire(&c).scope, [Action::Lock]);
+    }
+
     #[test]
     fn pipewire_partial_updates_and_removal_do_not_keep_stale_playback() {
         let mut s = PipeWireState::default();
