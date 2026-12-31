@@ -1,28 +1,30 @@
 # Vigil
 
-An idle manager with a caffeine switch for Niri. Vigil handles screen blanking,
-locking, and suspend, and pauses automatic actions for application activity or
-manual keep-awake.
+An idle manager with a caffeine switch for Wayland sessions. Vigil handles
+screen blanking, locking, and suspend, and pauses automatic actions for
+application activity or manual keep-awake.
+
+Vigil requires systemd/logind and a Wayland compositor that exposes
+`ext-idle-notify` v2.
+
+## Tested compositors
+
+| Compositor tested | Idle tracking | Optional fullscreen inhibition |
+| --- | --- | --- |
+| Niri 26.04 | `ext-idle-notify` v2 | Niri IPC via `NIRI_SOCKET` with `fullscreen "geometry"` |
+
+A Niri dry run verified that the Wayland idle and fullscreen IPC observers
+could connect. Fullscreen inhibition is disabled by default.
+[Activity settings](docs/configuration.md#activity-and-inhibition)
 
 ## Setup
 
-Requires a Wayland compositor with `ext-idle-notify` v2, systemd/logind, and a locker that
-confirms the session is locked. The default playback and recording observers
-use PipeWire's `pw-dump`, included in Fedora's `pipewire-utils` package.
+The default playback and recording observers use PipeWire's `pw-dump`,
+included in Fedora's `pipewire-utils` package.
 
-Before starting Vigil, create `${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl`
-using [config.example.kdl](config.example.kdl) as a starting point. The example
-calls Visor for locking, uses Niri commands for monitor power, and requests
-suspend through systemd. Select the commands for your session before running
-`vigild --check-config`. Use an absolute path if your locker is outside the
-systemd user service's `PATH`.
-
-Declare a named `command` in `general` and select it with `locker`. For a locker
-managed by an existing systemd user service, select its `Type=notify` unit with
-`lock-unit` instead. The locker must confirm that the session is locked and
-handle repeated or concurrent requests. Vigil aborts its own suspend request
-if locking fails. `loginctl lock-session` returns before the locker confirms
-readiness.
+Before starting Vigil, configure a locker plus commands for monitor power and
+suspend. The example uses Visor for locking, Niri for monitor power, and
+systemd for suspend. [Complete configuration](docs/configuration.md#start-with-a-complete-config)
 
 ### Fedora COPR
 
@@ -37,8 +39,9 @@ COPR publishing is opt-in, so the available RPM can lag behind GitHub releases.
 To build the current code, see [From source](#from-source).
 
 The RPM installs the user services and ships the example configuration under
-`/usr/share/doc/vigil/`. Use that example to create your configuration before
-starting the service.
+`/usr/share/doc/vigil/`. To set up Vigil, create
+`${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl` using
+[config.example.kdl](config.example.kdl), then run `vigild --check-config`.
 
 Upgrade with `sudo dnf upgrade vigil`. If switching from a source install, check
 `systemctl --user cat vigil.service` and `command -v vigild`. Remove the old
@@ -46,9 +49,8 @@ Vigil user unit overrides and binaries if they shadow the RPM, and keep your
 configuration. Run `systemctl --user daemon-reload` after removing overrides.
 
 For an installation with a `config.toml`, put your settings in `config.kdl`
-and run `vigild --check-config` before restarting the service. When upgrading a
-KDL config that relied on implicit commands, add the locker, monitor power, and
-suspend commands before restarting.
+and run `vigild --check-config` before restarting the service. If an older KDL
+config relied on implicit commands, add them before restarting.
 
 ### From source
 
@@ -61,7 +63,7 @@ just install
 
 This installs binaries to `~/.local/bin` and user service files to
 `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`. Create and check your
-`config.kdl` as described in [Setup](#setup), then start the service.
+`config.kdl` before starting Vigil. [Configuration guide](docs/configuration.md)
 
 ### Start the service
 
@@ -76,9 +78,8 @@ audio inhibitor, then start Vigil:
 systemctl --user start vigil.service
 ```
 
-The user services require `WAYLAND_DISPLAY` in systemd's user environment.
-Start Vigil from a Niri session that imports its environment into systemd.
-[Niri session setup](https://niri-wm.github.io/niri/Getting-Started.html)
+Start Vigil after your Wayland session has imported `WAYLAND_DISPLAY` into
+systemd's user environment. [Niri session setup](https://niri-wm.github.io/niri/Getting-Started.html)
 
 To start Vigil with Niri, add the following:
 
@@ -116,129 +117,8 @@ tray module.
 
 ## Configuration
 
-Vigil uses KDL v2. Define named commands in `general`, with each executable and
-argument as a separate string. Reference a command by name from `locker`,
-`run`, or `resume`. Vigil executes the argument list directly.
-
-A successful `vigilctl reload` resets idle timers and preserves keep-awake.
-Reload keeps the current configuration if the file is missing or invalid. Wait
-for any running action to finish and wake blanked displays before reloading.
-
-The top-level `screen-off`, `lock`, and `suspend` actions measure their
-`at` times from inactivity. The example sets them to 15, 20, and 30 minutes
-respectively. If you omit the `lock` block, Vigil uses 20 minutes. Use
-`at="off"` to disable an automatic action.
-Configure both `run` and `resume` for `screen-off`, and `run` for `suspend`,
-even if an automatic timer is disabled. Vigil uses these commands for
-manual wake and suspend as well.
-
-`on-ac` and `on-battery` can each override any of the three action timeouts.
-Omitted timeouts inherit the top-level values. When a power source change alters
-an unfinished action's timeout, that action starts a fresh countdown and keeps
-any later retry deadline. Vigil reads power state from UPower when overrides are
-configured and uses the top-level timeouts whenever power state is unavailable.
-
-```kdl
-on-ac {
-    suspend at="45m"
-}
-on-battery {
-    screen-off at="5m"
-    lock at="10m"
-    suspend at="15m"
-}
-```
-
-### Named idle steps
-
-A top-level `step` runs a named command after its `at` timeout. An optional
-`resume` command reverses the step when input returns, the system resumes from
-sleep, or a display inhibitor takes effect. Use `at="off"` to disable a step.
-Steps use the `screen-off` inhibitor scope, so a suspend-only inhibitor still
-allows dimming. A successful step runs once per idle period. The last display
-inhibitor clearing starts a fresh countdown. The daemon attempts cleanup in
-reverse order when several steps have run.
-
-For a built-in backlight, use its device name from
-`brightnessctl --class=backlight --list`. Add the two commands to your existing
-`general` block and add the step at the top level. Replace `intel_backlight`
-with your device name.
-
-```kdl
-general {
-    command "dim-display" "vigilctl" "brightness" "dim" "backlight" "intel_backlight" "20"
-    command "restore-display" "vigilctl" "brightness" "restore" "backlight" "intel_backlight"
-}
-
-step "dim" at="4m" {
-    run "dim-display"
-    resume "restore-display"
-}
-```
-
-For an external DDC/CI monitor, use `ddc` in place of `backlight` and use its
-unique serial number from `ddcutil detect` in place of the device name. The helper
-needs `brightnessctl` or `ddcutil` with access to the selected device.
-It saves the previous brightness, dims only when the display is brighter than
-the target, and restores the saved level only while the display is still at the
-dimmed level. Configure one brightness step per device, since the helper keeps
-one snapshot for each device. Use the full path to `vigilctl` if the service
-cannot find it on its `PATH`. [Brightnessctl](https://github.com/Hummer12007/brightnessctl) ·
-[DDC display selection](https://www.ddcutil.com/display_selection/)
-
-Run and resume commands should finish their changes before exiting. With a
-`resume` command configured, Vigil also attempts cleanup if a run fails or
-the daemon shuts down normally. The resume command should tolerate an incomplete
-run and repeated calls. After an abrupt daemon stop, the brightness helper's
-restore command can recover its saved level for the current login session.
-If a step is still active, wake the session and let it restore before reloading.
-Use `vigilctl status` to check step state and errors.
-
-### Per-app playback inhibition
-
-Use an `app` rule in `activity` to override the playback scope for a specific
-application. While Spotify is playing, this rule delays automatic suspend but
-still lets the screen turn off and the session lock.
-
-```kdl
-activity {
-    app "spotify" "com.spotify.Client" {
-        inhibit "suspend"
-    }
-}
-```
-
-Each string after `app` is an alias for the same rule. Matching is exact and
-ASCII case-insensitive. For PipeWire playback, Vigil checks the application ID,
-process binary, then application name and uses the first matching alias. For
-MPRIS, use the part of the bus name after `org.mpris.MediaPlayer2.`, including
-any instance suffix. Unmatched playback uses `audio-scope` or `media-scope`.
-Recording and other active inhibitors still apply their own scopes.
-If PipeWire is unavailable, Vigil combines the scopes of its enabled playback
-and recording sources until it reconnects.
-
-## Idle behavior
-
-- PipeWire playback/recording and MPRIS playback pause all automatic actions by default.
-- To opt in to fullscreen detection, put `fullscreen "geometry"` in `activity`. It
-  uses Niri's fullscreen flag when available and falls back to visible window
-  geometry. The fallback can mistake borderless windows for fullscreen.
-- Manual keep-awake and compositor/logind idle inhibitors pause all actions by
-  default. Use `audio-scope`, `recording-scope`, and `media-scope` to
-  configure playback and recording scopes.
-
-Input and resume reset idle timers. When the last inhibitor for an action clears,
-that action starts a fresh idle timeout. Explicit lock/suspend commands bypass
-activity inhibition. Vigil confirms the lock before initiating suspend, even
-when the automatic lock timer is disabled. For sleep requested elsewhere,
-Vigil attempts to lock within logind's delay window. Sleep can proceed if that
-attempt fails.
-
-The PipeWire observer looks for running, actively linked playback. It skips
-streams marked muted and the known `speech-dispatcher-dummy` and `sd_dummy`
-streams. A qualifying stream can still carry silence. MPRIS reacts to players
-reporting `Playing` independently of PipeWire mute state and treats music and
-video alike. Backend warnings appear in `vigilctl status`.
+See the [configuration guide](docs/configuration.md) for KDL settings, idle
+behavior, and example workflows.
 
 ## Development
 
