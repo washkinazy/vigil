@@ -29,13 +29,26 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
     fresh_config_home = Path(directory) / "fresh-config"
     env = dict(os.environ, XDG_CONFIG_HOME=str(fresh_config_home))
     config = fresh_config_home / "vigil/config.kdl"
-    result = subprocess.check_output([vigild, "--check-config"], env=env, text=True)
-    assert "Using built-in defaults" in result and str(config) in result
+    result = subprocess.run([vigild, "--check-config"], env=env, capture_output=True, text=True)
+    assert result.returncode != 0 and str(config) in result.stderr
+    result = subprocess.run([vigild, "--dry-run", "--socket", str(socket)], env=env, capture_output=True, timeout=5)
+    assert result.returncode != 0 and not socket.exists()
     assert subprocess.run([vigild, "--check-config", "--config", str(config)], env=env, capture_output=True).returncode != 0
     config.parent.mkdir(parents=True)
     config.symlink_to(config.parent / "missing.kdl")
     assert subprocess.run([vigild, "--check-config"], env=env, capture_output=True).returncode != 0
     config.unlink()
+    for line, message in (
+        ('    locker "visor-lock"\n', "locker"),
+        ('    run "monitors-off"\n', "screen-off"),
+        ('    resume "monitors-on"\n', "screen-off"),
+        ('    run "sleep"\n', "suspend"),
+    ):
+        assert line in example
+        config.write_text(example.replace(line, "", 1))
+        result = subprocess.run([vigild, "--check-config"], env=env, capture_output=True, text=True)
+        assert result.returncode != 0 and message in result.stderr
+    config.write_text(example)
     daemon = subprocess.Popen([vigild, "--dry-run", "--socket", str(socket)], env=env)
     ctl = [str(root / "target/debug/vigilctl"), "--socket", str(socket)]
     def call(*args):
@@ -50,7 +63,6 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
                 raise RuntimeError("dry-run daemon exited")
             time.sleep(0.05)
         assert status()["dry_run"]
-        assert not config.exists()
         assert "Suspend:" in call("explain", "suspend")
         call("keep-awake", "1h")
         call("keep-awake", "2s")
@@ -68,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
         clients = [subprocess.Popen(ctl + ["keep-awake", "1h"], stdout=subprocess.DEVNULL) for _ in range(10)]
         assert all(p.wait(timeout=10) == 0 for p in clients)
         assert 3500 < status()["caffeine"]["remaining_seconds"] <= 3600
-        config.write_text('lock at="off"\n')
+        config.write_text(example.replace('lock at="20m"', 'lock at="off"', 1))
         call("reload")
         current = status()
         assert current["caffeine"] is not None
@@ -77,6 +89,10 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
         assert subprocess.run(ctl + ["reload"], capture_output=True).returncode != 0
         assert not next(t for t in status()["timers"] if t["action"] == "lock")["enabled"]
         config.unlink()
+        assert subprocess.run(ctl + ["reload"], capture_output=True).returncode != 0
+        assert not next(t for t in status()["timers"] if t["action"] == "lock")["enabled"]
+        assert status()["caffeine"] is not None
+        config.write_text(example)
         call("reload")
         assert next(t for t in status()["timers"] if t["action"] == "lock")["enabled"]
         assert status()["caffeine"] is not None

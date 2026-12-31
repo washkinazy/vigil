@@ -310,22 +310,17 @@ fn config_path() -> PathBuf {
 
 struct ConfigFile {
     path: PathBuf,
-    required: bool,
 }
 
 impl ConfigFile {
-    fn load(&self) -> Result<Option<Config>, String> {
+    fn load(&self) -> Result<Config, String> {
         let describe = |error: &dyn std::fmt::Display| format!("{}: {error}", self.path.display());
         match std::fs::read_to_string(&self.path) {
-            Ok(text) => Config::parse(&text).map(Some).map_err(|e| describe(&e)),
-            Err(e) if !self.required && e.kind() == ErrorKind::NotFound => {
-                // A dangling config symlink represents a missing user file, not a fresh install.
-                match std::fs::symlink_metadata(&self.path) {
-                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-                    Err(e) => Err(describe(&e)),
-                    Ok(_) => Err(describe(&e)),
-                }
-            }
+            Ok(text) => Config::parse(&text).map_err(|e| describe(&e)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Err(format!(
+                "{}: configuration file not found. Use config.example.kdl to set up your locker, display, and suspend actions.",
+                self.path.display()
+            )),
             Err(e) => Err(describe(&e)),
         }
     }
@@ -446,7 +441,7 @@ async fn start() -> Result<(), String> {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "vigild [--config PATH] [--socket PATH] [--dry-run] [--check-config]\nNative Wayland session idle manager. Configuration: KDL."
+                    "vigild [--config PATH] [--socket PATH] [--dry-run] [--check-config]\nNative Wayland session idle manager. A KDL configuration file is required."
                 );
                 return Ok(());
             }
@@ -470,22 +465,13 @@ async fn start() -> Result<(), String> {
         }
     }
     let config_file = ConfigFile {
-        required: config_path_arg.is_some(),
         path: config_path_arg.unwrap_or_else(config_path),
     };
-    let loaded = config_file.load()?;
+    let c = config_file.load()?;
     if check {
-        if loaded.is_some() {
-            println!("Configuration valid: {}", config_file.path.display());
-        } else {
-            println!(
-                "Using built-in defaults ({} is absent)",
-                config_file.path.display()
-            );
-        }
+        println!("Configuration valid: {}", config_file.path.display());
         return Ok(());
     }
-    let c = loaded.unwrap_or_default();
     let path = match socket {
         Some(p) => p,
         None => socket_path()?,
@@ -671,7 +657,7 @@ impl Runtime {
                 if self.steps.owned().next().is_some() {
                     return Err("Restore the active idle steps before reloading".into());
                 }
-                let next = self.config_file.load()?.unwrap_or_default();
+                let next = self.config_file.load()?;
                 if self.pending.is_some() || self.blanked {
                     return Err(
                         "Wait for the current action or wake displays before reloading".into(),
@@ -893,6 +879,16 @@ impl Runtime {
 }
 
 #[cfg(test)]
+const TEST_ACTIONS_KDL: &str = r#"
+    general {
+        command "noop" "/bin/true"
+        lock-unit "vigil-test-lock.service"
+    }
+    screen-off at="15m" { run "noop"; resume "noop"; }
+    suspend at="30m" { run "noop"; }
+"#;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use vigil_core::StepState;
@@ -918,13 +914,13 @@ mod tests {
     }
 
     fn runtime() -> Runtime {
+        let c = Config::parse(TEST_ACTIONS_KDL).unwrap();
         Runtime {
-            c: Config::default(),
+            c: c.clone(),
             config_file: ConfigFile {
                 path: PathBuf::new(),
-                required: true,
             },
-            config_tx: watch::channel((0, Config::default())).0,
+            config_tx: watch::channel((0, c)).0,
             revision: 0,
             dry: true,
             policy: Policy::new(0),
@@ -964,10 +960,13 @@ mod tests {
     async fn named_steps_follow_builtin_ties_and_restore_in_reverse_run_order() {
         let mut r = step_runtime(
             r#"
-            general { command "noop" "/bin/true"; }
-            screen-off at="off"
+            general {
+                command "noop" "/bin/true"
+                locker "noop"
+            }
+            screen-off at="off" { run "noop"; resume "noop"; }
             lock at="2s"
-            suspend at="off"
+            suspend at="off" { run "noop"; }
             step "later" at="3s" { run "noop"; resume "noop"; }
             step "earlier" at="2s" { run "noop"; resume "noop"; }
             "#,
@@ -1014,11 +1013,12 @@ mod tests {
             r#"
             general {
                 command "noop" "/bin/true"
+                locker "noop"
                 retry "5s"
             }
-            screen-off at="off"
+            screen-off at="off" { run "noop"; resume "noop"; }
             lock at="4s"
-            suspend at="off"
+            suspend at="off" { run "noop"; }
             step "dim" at="1s" { run "noop"; resume "noop"; }
             "#,
         );
@@ -1295,9 +1295,13 @@ mod tests {
         let mut r = runtime();
         r.c = Config::parse(
             r#"
-            screen-off at="30s"
+            general {
+                command "noop" "/bin/true"
+                lock-unit "vigil-test-lock.service"
+            }
+            screen-off at="30s" { run "noop"; resume "noop"; }
             lock at="50s"
-            suspend at="1m"
+            suspend at="1m" { run "noop"; }
             on-ac { suspend at="2m"; }
             on-battery { suspend at="10s"; }
             "#,
@@ -1344,7 +1348,12 @@ mod tests {
             let mut r = runtime();
             r.c = Config::parse(
                 r#"
-                screen-off at="5s"
+                general {
+                    command "noop" "/bin/true"
+                    lock-unit "vigil-test-lock.service"
+                }
+                screen-off at="5s" { run "noop"; resume "noop"; }
+                suspend at="30m" { run "noop"; }
                 on-battery { screen-off at="20s"; }
                 "#,
             )
@@ -1378,12 +1387,17 @@ mod tests {
     #[tokio::test]
     async fn reload_preserves_caffeine_rejects_invalid_config_and_stale_observations() {
         let mut r = runtime();
-        r.config_file.path =
-            std::env::temp_dir().join(format!("vigil-reload-{}.kdl", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vigil-reload-{}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        r.config_file.path = dir.join("config.kdl");
         r.control(Request::KeepAwake { seconds: None }, 0)
             .await
             .unwrap();
-        std::fs::write(&r.config_file.path, "lock at=\"42s\"").unwrap();
+        std::fs::write(
+            &r.config_file.path,
+            format!("{TEST_ACTIONS_KDL}\nlock at=\"42s\""),
+        )
+        .unwrap();
         r.control(Request::Reload, 2000).await.unwrap();
         assert_eq!(r.c.timeouts.lock_seconds, 42);
         assert!(r.status(2000).caffeine.is_some());
@@ -1397,15 +1411,20 @@ mod tests {
         assert!(r.control(Request::Reload, 2003).await.is_err());
         assert_eq!(r.c.timeouts.lock_seconds, 42);
         assert!(r.explain(Action::Lock, 2003).contains("inhibited"));
-        std::fs::remove_file(&r.config_file.path).unwrap();
-        assert!(r.control(Request::Reload, 2004).await.is_err());
+        let without_locker = TEST_ACTIONS_KDL.replace("lock-unit \"vigil-test-lock.service\"", "");
+        std::fs::write(&r.config_file.path, without_locker).unwrap();
+        let no_locker = r.control(Request::Reload, 2004).await.unwrap_err();
+        assert!(no_locker.contains("locker"));
         assert_eq!(r.c.timeouts.lock_seconds, 42);
-        r.config_file.required = false;
-        r.control(Request::Reload, 2005).await.unwrap();
-        assert_eq!(
-            r.c.timeouts.lock_seconds,
-            Config::default().timeouts.lock_seconds
-        );
+        assert!(r.status(2004).caffeine.is_some());
+        std::fs::remove_file(&r.config_file.path).unwrap();
+        let no_file = r.control(Request::Reload, 2005).await.unwrap_err();
+        assert!(no_file.contains("configuration file not found"));
+        assert!(no_file.contains(r.config_file.path.to_str().unwrap()));
+        assert_eq!(r.c.timeouts.lock_seconds, 42);
         assert!(r.status(2005).caffeine.is_some());
+        assert_eq!(r.revision, 1);
+        assert_eq!(r.config_tx.borrow().0, 1);
+        std::fs::remove_dir(dir).unwrap();
     }
 }

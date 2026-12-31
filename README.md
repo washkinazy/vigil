@@ -6,20 +6,23 @@ manual keep-awake.
 
 ## Setup
 
-Requires Niri with `ext-idle-notify` v2, systemd/logind, and a locker that
+Requires a Wayland compositor with `ext-idle-notify` v2, systemd/logind, and a locker that
 confirms the session is locked. The default playback and recording observers
 use PipeWire's `pw-dump`, included in Fedora's `pipewire-utils` package.
 
-By default, Vigil starts `wm-lock.service` and verifies that it uses
-`Type=notify`. It waits for the unit to become active before treating the
-session as locked. Set `lock-unit` in `general` to use a different notify unit.
+Before starting Vigil, create `${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl`
+using [config.example.kdl](config.example.kdl) as a starting point. The example
+calls Visor for locking, uses Niri commands for monitor power, and requests
+suspend through systemd. Select the commands for your session before running
+`vigild --check-config`. Use an absolute path if your locker is outside the
+systemd user service's `PATH`.
 
-For a custom locker, declare a named `command` in `general` and select it
-with `locker` in place of `lock-unit`. The command must return success only
-once the session is locked. It must tolerate repeated or concurrent requests
-and succeed when the session is already locked. Vigil aborts its own suspend
-request if the command fails or exceeds `lock-timeout`. A lock request such as
-`loginctl lock-session` returns before the locker confirms readiness.
+Declare a named `command` in `general` and select it with `locker`. For a locker
+managed by an existing systemd user service, select its `Type=notify` unit with
+`lock-unit` instead. The locker must confirm that the session is locked and
+handle repeated or concurrent requests. Vigil aborts its own suspend request
+if locking fails. `loginctl lock-session` returns before the locker confirms
+readiness.
 
 ### Fedora COPR
 
@@ -34,11 +37,8 @@ COPR publishing is opt-in, so the available RPM can lag behind GitHub releases.
 To build the current code, see [From source](#from-source).
 
 The RPM installs the user services and ships the example configuration under
-`/usr/share/doc/vigil/`. Vigil uses built-in defaults when its configuration
-file is absent.
-To customize them, create `${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl`
-using [config.example.kdl](config.example.kdl) as a reference, then run
-`vigild --check-config`. An explicitly supplied `--config` file must exist.
+`/usr/share/doc/vigil/`. Use that example to create your configuration before
+starting the service.
 
 Upgrade with `sudo dnf upgrade vigil`. If switching from a source install, check
 `systemctl --user cat vigil.service` and `command -v vigild`. Remove the old
@@ -46,8 +46,9 @@ Vigil user unit overrides and binaries if they shadow the RPM, and keep your
 configuration. Run `systemctl --user daemon-reload` after removing overrides.
 
 For an installation with a `config.toml`, put your settings in `config.kdl`
-and run `vigild --check-config` before restarting the service. Vigil loads
-`config.kdl` or uses the built-in defaults if the file is absent.
+and run `vigild --check-config` before restarting the service. When upgrading a
+KDL config that relied on implicit commands, add the locker, monitor power, and
+suspend commands before restarting.
 
 ### From source
 
@@ -56,13 +57,11 @@ Build with Rust (edition 2024) and `just`:
 ```sh
 cargo fetch --locked
 just install
-vigild --check-config
 ```
 
 This installs binaries to `~/.local/bin` and user service files to
-`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`. It copies the example to
-`${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl` if that file is missing.
-Installation preserves an existing `config.kdl`. Start the service separately.
+`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`. Create and check your
+`config.kdl` as described in [Setup](#setup), then start the service.
 
 ### Start the service
 
@@ -122,16 +121,16 @@ argument as a separate string. Reference a command by name from `locker`,
 `run`, or `resume`. Vigil executes the argument list directly.
 
 A successful `vigilctl reload` resets idle timers and preserves keep-awake.
-Reload keeps the current configuration if the new file is invalid. Wait for
-any running action to finish and wake blanked displays before reloading. To
-restore the built-in defaults, remove the standard config and reload a daemon
-started without an explicit `--config`.
+Reload keeps the current configuration if the file is missing or invalid. Wait
+for any running action to finish and wake blanked displays before reloading.
 
 The top-level `screen-off`, `lock`, and `suspend` actions measure their
-`at` times from inactivity. The defaults are 15, 20, and 30 minutes
-respectively. Use `at="off"` to disable an automatic action.
-`screen-off` can run a named command and run its `resume` command when the
-display should wake. `suspend` can override its default command with `run`.
+`at` times from inactivity. The example sets them to 15, 20, and 30 minutes
+respectively. If you omit the `lock` block, Vigil uses 20 minutes. Use
+`at="off"` to disable an automatic action.
+Configure both `run` and `resume` for `screen-off`, and `run` for `suspend`,
+even if an automatic timer is disabled. Vigil uses these commands for
+manual wake and suspend as well.
 
 `on-ac` and `on-battery` can each override any of the three action timeouts.
 Omitted timeouts inherit the top-level values. When a power source change alters

@@ -1,4 +1,4 @@
-use super::{Action, ActivityConfig, Config, Fullscreen, IdleStep, duration};
+use super::{Action, ActivityConfig, Config, Fullscreen, IdleStep, Locker, duration};
 use kdl::{KdlDocument, KdlEntry, KdlError, KdlNode};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -197,7 +197,9 @@ fn parse_general(config: &mut Config, nodes: &[KdlNode]) -> Result<CommandsByNam
         }
         match name(node) {
             "locker" => locker = Some(node),
-            "lock-unit" => config.commands.lock_unit = string_argument(node)?.into(),
+            "lock-unit" => {
+                config.commands.locker = Some(Locker::NotifyUnit(string_argument(node)?.into()));
+            }
             "lock-timeout" => {
                 config.commands.lock_timeout_seconds = seconds(node, string_argument(node)?, false)?
             }
@@ -214,7 +216,7 @@ fn parse_general(config: &mut Config, nodes: &[KdlNode]) -> Result<CommandsByNam
         if settings.contains("lock-unit") {
             return Err("`locker` and `lock-unit` cannot both be set".into());
         }
-        config.commands.lock_command = Some(command(locker, &commands)?);
+        config.commands.locker = Some(Locker::Command(command(locker, &commands)?));
     }
     Ok(commands)
 }
@@ -369,7 +371,61 @@ fn power_timeouts(section: &KdlNode) -> Result<BTreeMap<Action, u64>, String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Action, Config, Fullscreen, PowerSource, Timeouts};
+    use crate::{Action, Config, Fullscreen, Locker, PowerSource, Timeouts};
+
+    const EXPLICIT_GENERAL: &str = r#"
+        general {
+            lock-unit "example-lock.service"
+            command "test-action" "true"
+        }
+    "#;
+    const DISPLAY_COMMANDS: &str =
+        r#"screen-off at="off" { run "test-action"; resume "test-action"; }"#;
+    const SUSPEND_COMMAND: &str = r#"suspend at="off" { run "test-action"; }"#;
+
+    #[test]
+    fn requires_an_explicit_locker_even_when_automatic_lock_is_off() {
+        for source in ["", r#"general {}"#, r#"lock at="off""#] {
+            let error = Config::parse(source).unwrap_err();
+            assert!(
+                error.contains("must specify a `locker` or `lock-unit`"),
+                "{error}"
+            );
+        }
+        let config = Config::parse(&format!(
+            "{EXPLICIT_GENERAL}{DISPLAY_COMMANDS}\n{SUSPEND_COMMAND}\nlock at=\"off\""
+        ))
+        .unwrap();
+        assert!(matches!(
+            config.commands.locker,
+            Some(Locker::NotifyUnit(unit)) if unit == "example-lock.service"
+        ));
+        assert_eq!(config.timeouts.lock_seconds, 0);
+        assert!(Config::default().commands.locker.is_none());
+        assert!(Config::default().validate().is_err());
+    }
+
+    #[test]
+    fn requires_display_and_suspend_commands_even_when_their_timers_are_off() {
+        for (actions, expected) in [
+            ("screen-off at=\"off\"", "`screen-off` `run`"),
+            (
+                r#"screen-off at="off" { run "test-action"; }"#,
+                "`screen-off` `resume`",
+            ),
+            (DISPLAY_COMMANDS, "`suspend` `run`"),
+        ] {
+            let error = Config::parse(&format!("{EXPLICIT_GENERAL}{actions}")).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+        let config = Config::parse(&format!(
+            "{EXPLICIT_GENERAL}{DISPLAY_COMMANDS}\n{SUSPEND_COMMAND}"
+        ))
+        .unwrap();
+        assert_eq!(config.commands.display_off, ["true"]);
+        assert_eq!(config.commands.display_on, ["true"]);
+        assert_eq!(config.commands.suspend, ["true"]);
+    }
 
     #[test]
     fn named_steps_resolve_commands_and_preserve_declaration_order() {
@@ -380,9 +436,12 @@ mod tests {
                 resume "restore"
             }
             general {
+                lock-unit "example-lock.service"
                 command "dim" "brightness-helper" "set" "30%"
                 command "restore" "brightness-helper" "restore"
             }
+            screen-off at="off" { run "dim"; resume "restore"; }
+            suspend at="off" { run "dim"; }
             step "first alphabetically" at="off" { run "dim"; }
             "#,
         )
@@ -436,7 +495,7 @@ mod tests {
             ),
         ] {
             let error = Config::parse(&format!(
-                "general {{ command \"cmd\" \"echo\"; }}\n{source}"
+                "general {{ lock-unit \"example-lock.service\"; command \"cmd\" \"echo\"; }}\n{source}"
             ))
             .unwrap_err();
             assert!(error.contains(expected), "{source}: {error}");
@@ -445,15 +504,16 @@ mod tests {
 
     #[test]
     fn app_selectors_match_exactly_and_fold_ascii_case() {
-        let config = Config::parse(
-            r#"
+        let activity_source = r#"
             activity {
                 app "spotify" "com.spotify.Client" { inhibit "suspend"; }
                 recording #false
                 app "MÉdia" { inhibit "screen-off" "lock"; }
             }
-            "#,
-        )
+            "#;
+        let config = Config::parse(&format!(
+            "{EXPLICIT_GENERAL}{DISPLAY_COMMANDS}\n{SUSPEND_COMMAND}{activity_source}"
+        ))
         .unwrap();
         let activity = config.activity;
         for alias in ["Spotify", "COM.SPOTIFY.CLIENT"] {
@@ -542,10 +602,10 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert_eq!(
-            config.commands.lock_command.as_deref().unwrap(),
-            ["/path/to/my locker", "--wait", "spaced value", ""]
-        );
+        let Some(Locker::Command(argv)) = config.commands.locker.as_ref() else {
+            panic!("expected a command locker");
+        };
+        assert_eq!(argv, &["/path/to/my locker", "--wait", "spaced value", ""]);
         assert_eq!(config.commands.display_off, ["monitors", "off"]);
         assert_eq!(config.commands.display_on, ["monitors", "on"]);
         assert_eq!(config.commands.suspend, ["systemctl", "suspend"]);
@@ -641,9 +701,11 @@ mod tests {
             assert!(error.contains(expected), "{text}: {error}");
         }
         assert!(
-            !Config::parse("on-battery {}")
-                .unwrap()
-                .has_power_overrides()
+            !Config::parse(&format!(
+                "{EXPLICIT_GENERAL}{DISPLAY_COMMANDS}\n{SUSPEND_COMMAND}\non-battery {{}}"
+            ))
+            .unwrap()
+            .has_power_overrides()
         );
     }
 

@@ -501,12 +501,16 @@ mod tests {
     #[test]
     fn app_scope_composes_across_pipewire_and_mpris_until_both_release() {
         let c = Config::parse(
-            r#"
+            &[
+                crate::TEST_ACTIONS_KDL,
+                r#"
             activity {
                 media-scope "screen-off" "lock"
                 app "spotify" "com.spotify.Client" { inhibit "suspend"; }
             }
             "#,
+            ]
+            .concat(),
         )
         .unwrap();
         let mut pipewire = PipeWireState::default();
@@ -592,13 +596,17 @@ mod tests {
     #[test]
     fn unavailable_pipewire_combines_only_sources_that_are_enabled() {
         let mut c = Config::parse(
-            r#"
+            &[
+                crate::TEST_ACTIONS_KDL,
+                r#"
             activity {
                 audio-scope "screen-off"
                 recording-scope "lock"
                 app "spotify" { inhibit "suspend"; }
             }
             "#,
+            ]
+            .concat(),
         )
         .unwrap()
         .activity;
