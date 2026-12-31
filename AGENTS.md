@@ -72,6 +72,8 @@ push to `main` skips the release workflow and COPR.
 - Keep configuration defaults, `config.example.kdl`, and user documentation
   aligned. Use the same parser for startup, `--check-config`, and reload. Keep
   the last valid configuration when a reload fails.
+- Add compatibility aliases or migrations for changed interfaces only when
+  the user explicitly requests them.
 - Keep unsafe code forbidden in first-party crates unless a concrete integration
   requires a reviewed, narrowly scoped exception with documented invariants.
 

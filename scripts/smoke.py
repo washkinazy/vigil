@@ -98,10 +98,6 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
         assert status()["pause"] is not None
         call("automatic")
         assert status()["pause"] is None
-        # Accept the previous command spelling for existing scripts.
-        call("keep-awake")
-        assert status()["pause"]["remaining_seconds"] is None
-        call("automatic")
         for command in ("lock", "suspend"):
             call(command)
             assert status()["last_action"] == f"dry-run: would Action({command.title()})"
@@ -109,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
         assert {"tray", "pause [DURATION]", "See man vigilctl for details."} <= set(help_text.splitlines())
         assert "keep-awake" not in help_text
         assert "waybar" not in help_text
-        for args in [("waybar",), ("waybar", "--watch")]:
+        for args in [("waybar",), ("waybar", "--watch"), ("keep-awake",)]:
             result = subprocess.run(ctl + list(args), capture_output=True, text=True, timeout=5)
             assert result.returncode != 0 and "unsupported command" in result.stderr
         for args in [("unknown",), ("explain",), ("explain", "invalid"), ("release",), ("pause", "--reason"), ("pause", "--reason", "bad\nlabel"), ("pause", "0"), ("pause", "1h", "--scope", "bad")]:

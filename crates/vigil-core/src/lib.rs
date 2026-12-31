@@ -401,14 +401,8 @@ impl IdlePause {
 #[serde(tag = "command", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
     Status,
-    Explain {
-        action: Action,
-    },
-    // Preserve the socket command spelling across client and daemon upgrades.
-    #[serde(rename = "keep-awake", alias = "pause")]
-    Pause {
-        seconds: Option<u64>,
-    },
+    Explain { action: Action },
+    Pause { seconds: Option<u64> },
     Automatic,
     Toggle,
     Reload,
@@ -427,7 +421,6 @@ pub struct Status {
     pub steps: Vec<StepStatus>,
     pub health: BTreeMap<String, String>,
     pub last_action: Option<String>,
-    #[serde(alias = "caffeine")]
     pub pause: Option<PauseStatus>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
