@@ -46,10 +46,16 @@ async fn delay(m: &Proxy<'_>) -> Result<OwnedFd, String> {
 }
 
 async fn lock_before_sleep(tx: &UnboundedSender<Event>, commands: &Commands, budget: Duration) {
-    let result = timeout(budget, actions::lock(commands, commands.lock_timeout_seconds)).await;
+    let result = timeout(
+        budget,
+        actions::lock(commands, commands.lock_timeout_seconds),
+    )
+    .await;
     let error = match result {
         Ok(result) => result.err(),
-        Err(_) => Some("external sleep lock deadline expired; logind cannot be delayed indefinitely".into()),
+        Err(_) => Some(
+            "external sleep lock deadline expired; logind cannot be delayed indefinitely".into(),
+        ),
     };
     let _ = tx.send(Event::Health("sleep-lock".into(), error));
 }
@@ -232,13 +238,17 @@ mod tests {
             .unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (_config_tx, config) = watch::channel((0, Config::default()));
-        let connect = || async {
-            let bus = Builder::address(address).build().await.unwrap();
+        let address = address.to_owned();
+        let connect = || {
+            let address = address.clone();
             let (tx, config) = (tx.clone(), config.clone());
-            tokio::spawn(async move { monitor(&bus, &tx, &config, true).await })
+            tokio::spawn(async move {
+                let bus = Builder::address(address.as_str()).build().await.unwrap();
+                monitor(&bus, &tx, &config, true).await
+            })
         };
         let deadline = Duration::from_secs(3);
-        let mut first = connect().await;
+        let mut first = connect();
         let initial = tokio::select! {
             result = &mut first => panic!("monitor ended during setup: {result:?}"),
             event = timeout(deadline, rx.recv()) => event.unwrap(),
@@ -257,11 +267,15 @@ mod tests {
             Some(Event::Sleep(true))
         ));
         service.release_name(NAME).await.unwrap();
-        let error = timeout(deadline, first).await.unwrap().unwrap().unwrap_err();
+        let error = timeout(deadline, first)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
         assert!(error.contains("logind owner changed"));
 
         service.request_name(NAME).await.unwrap();
-        let second = connect().await;
+        let second = connect();
         assert!(matches!(
             timeout(deadline, rx.recv()).await.unwrap(),
             Some(Event::SleepSnapshot(false))
