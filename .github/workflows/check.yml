@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.diff.outputs.build }}
-      markdown: ${{ steps.diff.outputs.markdown }}
+      docs_only: ${{ steps.diff.outputs.docs_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,10 +27,10 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           build=true
-          markdown=false
+          docs_only=false
           if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
-            markdown=$(python3 scripts/release-only.py "$BASE_SHA" "$HEAD_SHA" --markdown-only)
-            if [ "$markdown" = true ]; then
+            docs_only=$(python3 scripts/release-only.py "$BASE_SHA" "$HEAD_SHA" --docs-only)
+            if [ "$docs_only" = true ]; then
               build=false
             else
               args=("$BASE_SHA" "$HEAD_SHA")
@@ -41,10 +41,10 @@ jobs:
             fi
           fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
-          echo "markdown=$markdown" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
   workflow-validation:
     needs: classify
-    if: needs.classify.outputs.markdown != 'true'
+    if: needs.classify.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,7 +60,7 @@ jobs:
           "$RUNNER_TEMP/actionlint"
   dependency-audit:
     needs: classify
-    if: needs.classify.outputs.markdown != 'true'
+    if: needs.classify.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,7 +104,7 @@ jobs:
           rpmbuild -ba --define "_topdir $RUNNER_TEMP/rpmbuild" packaging/vigil.spec
   release-config:
     needs: classify
-    if: needs.classify.outputs.markdown != 'true'
+    if: needs.classify.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,10 +132,10 @@ jobs:
           RELEASE: ${{ needs.release-config.result }}
           BUILD_REQUIRED: ${{ needs.classify.outputs.build }}
           BUILD: ${{ needs.check.result }}
-          MARKDOWN_ONLY: ${{ needs.classify.outputs.markdown }}
+          DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}
         run: |
           test "$CLASSIFY" = success
-          if [ "$MARKDOWN_ONLY" = true ]; then
+          if [ "$DOCS_ONLY" = true ]; then
             test "$BUILD_REQUIRED" = false
             test "$WORKFLOWS" = skipped
             test "$AUDIT" = skipped
@@ -143,7 +143,7 @@ jobs:
             test "$BUILD" = skipped
             exit 0
           fi
-          test "$MARKDOWN_ONLY" = false
+          test "$DOCS_ONLY" = false
           test "$WORKFLOWS" = success
           test "$AUDIT" = success
           test "$RELEASE" = success

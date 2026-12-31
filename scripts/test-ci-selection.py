@@ -38,12 +38,12 @@ class SelectionTests(unittest.TestCase):
             )
         )
 
-    def test_markdown_fast_path_rejects_mixed_changes(self):
+    def test_docs_fast_path_rejects_mixed_changes(self):
         for paths, expected in [
             (["README.md", "docs/nested/idle.md"], True),
             ([], False),
             ([""], False),
-            (["README.md", "docs/nested/example.toml"], False),
+            (["README.md", "docs/nested/example.toml"], True),
             (["old-code.sh", "docs/new-name.md"], False),
             (["README.md", ".github/workflows/check.yml"], False),
         ]:
@@ -56,11 +56,11 @@ class SelectionTests(unittest.TestCase):
                     selection, "changed_paths", return_value=paths
                 ) as changed_paths,
             ):
-                self.assertEqual(selection.markdown_only("base", "head"), expected)
+                self.assertEqual(selection.docs_only("base", "head"), expected)
                 changed_paths.assert_called_once_with("ancestor", "head")
                 changed_paths.reset_mock()
                 self.assertEqual(
-                    selection.markdown_only("base", "head", push=True), expected
+                    selection.docs_only("base", "head", push=True), expected
                 )
                 changed_paths.assert_called_once_with("base", "head")
 
@@ -169,7 +169,7 @@ class ReleaseMergeTests(unittest.TestCase):
             "RELEASE": "success",
             "BUILD_REQUIRED": "true",
             "BUILD": "success",
-            "MARKDOWN_ONLY": "false",
+            "DOCS_ONLY": "false",
         }
 
         def passes(values):
@@ -186,21 +186,21 @@ class ReleaseMergeTests(unittest.TestCase):
             for value in ["failure", "cancelled", "skipped", ""]:
                 self.assertFalse(passes({**env, key: value}))
         self.assertFalse(passes({**env, "BUILD_REQUIRED": ""}))
-        markdown = {
+        docs_only = {
             **env,
-            "MARKDOWN_ONLY": "true",
+            "DOCS_ONLY": "true",
             "BUILD_REQUIRED": "false",
             "WORKFLOWS": "skipped",
             "AUDIT": "skipped",
             "RELEASE": "skipped",
             "BUILD": "skipped",
         }
-        self.assertTrue(passes(markdown))
-        self.assertFalse(passes({**markdown, "MARKDOWN_ONLY": ""}))
-        self.assertFalse(passes({**markdown, "BUILD_REQUIRED": "true"}))
+        self.assertTrue(passes(docs_only))
+        self.assertFalse(passes({**docs_only, "DOCS_ONLY": ""}))
+        self.assertFalse(passes({**docs_only, "BUILD_REQUIRED": "true"}))
         for key in ["WORKFLOWS", "AUDIT", "RELEASE", "BUILD"]:
             for value in ["failure", "cancelled", "success", ""]:
-                self.assertFalse(passes({**markdown, key: value}))
+                self.assertFalse(passes({**docs_only, key: value}))
 
 
 

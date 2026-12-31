@@ -46,14 +46,18 @@ def changed_paths(base, head):
     )
 
 
-def markdown_only(base, head, push=False):
+def is_documentation(path):
+    return path.endswith(".md") or path.startswith("docs/")
+
+
+def docs_only(base, head, push=False):
     # PRs use their merge base. Pushes compare the previous and new trees.
     if not push:
         base = subprocess.check_output(
             ["git", "merge-base", base, head], text=True
         ).strip()
     paths = changed_paths(base, head)
-    return bool(paths) and all(path.endswith(".md") for path in paths)
+    return bool(paths) and all(is_documentation(path) for path in paths)
 
 
 def release_only(base, head):
@@ -93,8 +97,8 @@ def requires_build(base, head, release_pr=False):
     }
     for path in changed_paths(base, head):
         if (
-            path.endswith(".md")
-            or path.startswith(("docs/", ".github/"))
+            is_documentation(path)
+            or path.startswith(".github/")
             or path in ci_files
         ):
             continue
@@ -103,10 +107,10 @@ def requires_build(base, head, release_pr=False):
 
 
 if __name__ == "__main__":
-    markdown_check = "--markdown-only" in sys.argv[3:]
+    docs_check = "--docs-only" in sys.argv[3:]
     try:
-        if markdown_check:
-            result = markdown_only(
+        if docs_check:
+            result = docs_only(
                 sys.argv[1], sys.argv[2], "--push" in sys.argv[3:]
             )
         else:
@@ -114,5 +118,5 @@ if __name__ == "__main__":
                 sys.argv[1], sys.argv[2], "--release-pr" in sys.argv[3:]
             )
     except (KeyError, ValueError, subprocess.CalledProcessError):
-        result = not markdown_check
+        result = not docs_check
     print("true" if result else "false")
