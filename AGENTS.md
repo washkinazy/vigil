@@ -37,16 +37,16 @@ for proposals and `config.example.kdl` for supported settings.
    final audit to separate agents where available. Fix findings, rerun affected
    checks, and review the fixes. Keep handoffs, audit findings, and validation
    outcomes in chat.
-4. For completed changes, push the feature branch and open a draft PR targeting
+4. For completed changes, push the feature branch and open a PR targeting
    `main` with the change summary and validation results. Use a Conventional
    Commit title. Release Please handles version changes in its generated PR.
 5. Monitor the required `CI` check and any other required checks for the reviewed
    PR head. Diagnose failures, fix the branch, and verify the updated head. If
-   `main` advances, update the branch and rerun validation as needed. Once the
-   current head passes, mark the PR ready. Owner-authored PRs and Cargo-only
-   Dependabot PRs merge automatically after validation. For other PRs,
-   squash-merge through GitHub using a head-commit guard with CLI merges.
-   Verify the merge, sync local `main`, and check the version files.
+   `main` advances, update the branch and rerun validation as needed.
+   Owner-authored PRs and Cargo-only Dependabot PRs merge automatically after
+   validation. For other PRs, squash-merge through GitHub using a head-commit
+   guard with CLI merges. Verify the merge, sync local `main`, and check the
+   version files.
 
 Markdown-only PRs use the lightweight `CI` merge gate. A Markdown-only push to
 `main` skips Release Please and COPR.
