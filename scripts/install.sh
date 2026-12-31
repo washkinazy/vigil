@@ -11,8 +11,8 @@ for name in vigild vigilctl; do
 done
 install -m 644 packaging/vigil.service "$config_dir/systemd/user/vigil.service"
 install -m 644 packaging/vigil-tray.service "$config_dir/systemd/user/vigil-tray.service"
-if [ ! -e "$config_dir/vigil/config.toml" ]; then
-    install -m 644 config.example.toml "$config_dir/vigil/config.toml"
+if [ ! -e "$config_dir/vigil/config.kdl" ]; then
+    install -m 644 config.example.kdl "$config_dir/vigil/config.kdl"
 fi
 systemctl --user daemon-reload
 printf '%s\n' 'Installed Vigil. Existing configuration preserved. Start with: systemctl --user start vigil.service'

@@ -11,4 +11,4 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
-toml.workspace = true
+kdl.workspace = true

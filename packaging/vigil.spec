@@ -49,7 +49,7 @@ sed -i 's|%%h/.local/bin/|%{_bindir}/|g' %{buildroot}%{_userunitdir}/vigil*.serv
 
 %files
 %license LICENSE
-%doc README.md CHANGELOG.md config.example.toml
+%doc README.md CHANGELOG.md config.example.kdl
 %{_bindir}/vigild
 %{_bindir}/vigilctl
 %{_userunitdir}/vigil.service

@@ -9,17 +9,16 @@ manual keep-awake.
 Requires Niri with `ext-idle-notify` v2, systemd/logind, PipeWire's `pw-dump`, and
 a locker that confirms the session is locked.
 
-Set `commands.lock_command` to the executable and its arguments. The command
-must return success only once the session is locked. It must tolerate repeated
-or concurrent requests and succeed when the session is already locked. Vigil
-aborts its own suspend request if the command fails or exceeds
-`commands.lock_timeout_seconds`. A lock request such as
-`loginctl lock-session` returns before the locker confirms readiness.
+By default, Vigil starts `wm-lock.service` and verifies that it uses
+`Type=notify`, so a successful start confirms the session is locked. Set
+`lock-unit` in `general` to use a different notify unit.
 
-The example starts GTKLock's `wm-lock.service` and checks that it became active.
-The unit's `Type=notify` makes the synchronous start wait for readiness. Configs
-that omit `lock_command` continue to use the configured `lock_unit` (default
-`wm-lock.service`) and Vigil checks that the unit uses `Type=notify`.
+For a custom locker, declare a named `command` in `general` and select it
+with `locker` in place of `lock-unit`. The command must return success only
+once the session is locked. It must tolerate repeated or concurrent requests
+and succeed when the session is already locked. Vigil aborts its own suspend
+request if the command fails or exceeds `lock-timeout`. A lock request such as
+`loginctl lock-session` returns before the locker confirms readiness.
 
 ### Fedora COPR
 
@@ -32,8 +31,8 @@ sudo dnf install vigil
 
 The RPM installs the user services and an example configuration under
 `/usr/share/doc/vigil/`. Vigil uses built-in defaults on a fresh installation.
-To customize them, create `${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.toml`
-using [config.example.toml](config.example.toml) as a reference, then run
+To customize them, create `${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl`
+using [config.example.kdl](config.example.kdl) as a reference, then run
 `vigild --check-config`. An explicitly supplied `--config` file must exist.
 Removing the standard config and running `vigilctl reload` restores the built-in
 defaults.
@@ -42,6 +41,10 @@ Upgrade with `sudo dnf upgrade vigil`. If switching from a source install, check
 `systemctl --user cat vigil.service` and `command -v vigild`. Remove the old
 Vigil user unit overrides and binaries if they shadow the RPM, and keep your
 configuration. Run `systemctl --user daemon-reload` after removing overrides.
+
+For an installation with a `config.toml`, put your settings in `config.kdl`
+and run `vigild --check-config` before restarting the service. Vigil loads
+`config.kdl` or uses the built-in defaults if the file is absent.
 
 ### From source
 
@@ -53,9 +56,9 @@ just install
 vigild --check-config
 ```
 
-This installs to `~/.local/bin` and creates `~/.config/vigil/config.toml` if
-missing. Edit it using [config.example.toml](config.example.toml) as a reference.
-Installation preserves existing configuration and does not start services.
+This installs to `~/.local/bin` and creates `~/.config/vigil/config.kdl` if
+missing. Edit it using [config.example.kdl](config.example.kdl) as a reference.
+Installation preserves an existing `config.kdl`. Start the service separately.
 
 ### Start the service
 
@@ -99,13 +102,39 @@ If upgrading from a setup that used `vigilctl waybar` or `vigilctl waybar --watc
 remove the custom module from your panel configuration and enable its built-in
 tray module.
 
+## Configuration
+
+Vigil uses KDL v2. Define named commands in `general`, with each executable and
+argument as a separate string. Reference a command by name from `locker`,
+`run`, or `resume`. Vigil executes the argument list directly.
+
+The top-level `screen-off`, `lock`, and `suspend` actions measure their
+`at` times from inactivity. The defaults are 15, 20, and 30 minutes
+respectively. Use `at="off"` to disable an automatic action.
+`screen-off` can run a named command and run its `resume` command when the
+display should wake. `suspend` can override its default command with `run`.
+
+`on-ac` and `on-battery` can each override any of the three action timeouts.
+Omitted timeouts inherit the top-level values. When a power source change alters
+an unfinished action's timeout, that action starts a fresh countdown. Vigil reads
+power state from UPower when overrides are configured and uses the top-level
+timeouts whenever power state is unavailable.
+
+```kdl
+on-ac {
+    suspend at="45m"
+}
+on-battery {
+    screen-off at="5m"
+    lock at="10m"
+    suspend at="15m"
+}
+```
+
 ## Idle behavior
 
-Defaults: blank after 15 minutes, lock after 20, suspend after 30. Set an action's
-timeout to `0` to disable it.
-
 - PipeWire playback/recording and MPRIS playback pause all automatic actions.
-- Fullscreen detection is opt-in: set `activity.fullscreen = "geometry"`. It
+- To opt in to fullscreen detection, put `fullscreen "geometry"` in `activity`. It
   approximates fullscreen from visible Niri window geometry and can mistake
   borderless windows for fullscreen.
 - Manual keep-awake and compositor/logind idle inhibitors pause all actions by
@@ -113,17 +142,12 @@ timeout to `0` to disable it.
 
 Input and resume reset idle timers. When the last inhibitor for an action clears,
 that action starts a fresh idle timeout. Explicit lock/suspend commands bypass
-activity inhibition; Vigil confirms the lock before initiating suspend.
+activity inhibition. Vigil confirms the lock before initiating suspend.
 
 Firefox’s known `speech-dispatcher-dummy` and `sd_dummy` streams are always
 excluded; no configuration is needed. Paused, unlinked, and muted playback is
 also ignored, but other running streams can still carry silence. MPRIS cannot
 reliably distinguish music from video. Backend warnings appear in `vigilctl status`.
-
-Upgrading from 0.5: saved manual requests are no longer restored; `release`,
-`--scope`, and `--reason` are removed. Old `ignore_audio` and
-`release_grace_seconds` settings are accepted but ignored. Existing audio scopes
-are preserved; use the example config for the new defaults.
 
 ## Development
 
