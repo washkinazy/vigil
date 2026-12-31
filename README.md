@@ -23,10 +23,10 @@ that omit `lock_command` continue to use the configured `lock_unit` (default
 
 ### Fedora COPR
 
-Install Vigil from [washkinazy/vigil](https://copr.fedorainfracloud.org/coprs/washkinazy/vigil/):
+Install Vigil from [washkinazy/vShell](https://copr.fedorainfracloud.org/coprs/washkinazy/vShell/).
 
 ```sh
-sudo dnf copr enable washkinazy/vigil
+sudo dnf copr enable washkinazy/vShell
 sudo dnf install vigil
 ```
 
