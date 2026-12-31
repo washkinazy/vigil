@@ -68,7 +68,16 @@ pub fn audio(objects: &Value, c: &ActivityConfig) -> Vec<Inhibitor> {
             scope: if recording {
                 c.recording_scope.clone()
             } else {
-                c.audio_scope.clone()
+                [
+                    "application.id",
+                    "application.process.binary",
+                    "application.name",
+                ]
+                .iter()
+                .filter_map(|key| p[*key].as_str())
+                .find_map(|selector| c.app_scope(selector))
+                .unwrap_or(&c.audio_scope)
+                .to_vec()
             },
         });
     }
@@ -118,6 +127,8 @@ pub fn fullscreen(windows: &Value, workspaces: &Value, outputs: &Value) -> Vec<I
 mod tests {
     use super::*;
     use serde_json::json;
+    use vigil_core::{Action, Config};
+
     fn stream(state: &str, name: &str, muted: bool) -> Value {
         json!([{"id":1,"type":"PipeWire:Interface:Node","info":{"state":state,"props":{"media.class":"Stream/Output/Audio","application.name":name},"params":{"Props":[{"mute":muted}]}}},{"type":"PipeWire:Interface:Link","info":{"state":"active","input-node-id":2,"output-node-id":1}}])
     }
@@ -162,6 +173,41 @@ mod tests {
         let mut v = stream("running", "browser", false);
         v[1]["info"]["state"] = json!("paused");
         assert!(audio(&v, &ActivityConfig::default()).is_empty());
+    }
+
+    #[test]
+    fn pipewire_playback_uses_first_matched_app_property_and_excludes_recording() {
+        let c = Config::parse(
+            r#"
+            activity {
+                recording-scope "screen-off"
+                app "com.example.Player" { inhibit "suspend"; }
+                app "player-bin" { inhibit "lock"; }
+                app "player" { inhibit "screen-off"; }
+            }
+            "#,
+        )
+        .unwrap()
+        .activity;
+        let mut objects = stream("running", "Player", false);
+        let props = &mut objects[0]["info"]["props"];
+        props["application.id"] = json!("com.example.Player");
+        props["application.process.binary"] = json!("player-bin");
+        assert_eq!(audio(&objects, &c)[0].scope, [Action::Suspend]);
+
+        objects[0]["info"]["props"]["application.id"] = json!("unmatched");
+        assert_eq!(audio(&objects, &c)[0].scope, [Action::Lock]);
+
+        objects[0]["info"]["props"]["application.process.binary"] = json!(null);
+        assert_eq!(audio(&objects, &c)[0].scope, [Action::Display]);
+
+        objects[0]["info"]["props"]["application.name"] = json!("unmatched");
+        objects[0]["info"]["props"]["node.description"] = json!("player");
+        assert_eq!(audio(&objects, &c)[0].scope, ACTIONS);
+
+        objects[0]["info"]["props"]["application.id"] = json!("com.example.Player");
+        objects[0]["info"]["props"]["media.class"] = json!("Stream/Input/Audio");
+        assert_eq!(audio(&objects, &c)[0].scope, [Action::Display]);
     }
     #[test]
     fn fullscreen_must_be_visible_and_output_sized() {
