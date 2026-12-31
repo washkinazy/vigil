@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/washkinazy/vigil/compare/v0.11.0...v0.12.0) (2026-12-31)
+
+
+### Features
+
+* support named idle steps and brightness restore ([#50](https://github.com/washkinazy/vigil/issues/50)) ([c4a83c0](https://github.com/washkinazy/vigil/commit/c4a83c04b01a94ed4061ce933b87d1273405c15a))
+
 ## [0.11.0](https://github.com/washkinazy/vigil/compare/v0.10.0...v0.11.0) (2026-12-31)
 
 
