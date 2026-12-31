@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "vigil-core"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "serde",
  "toml",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "vigilctl"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "ksni",
  "serde_json",
@@ -585,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "vigild"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "futures-util",
  "rustix",
