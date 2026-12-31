@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.14.0](https://github.com/washkinazy/vigil/compare/v0.13.2...v0.14.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* vigilctl status --json reports the manual override as pause. Restart vigild and the tray after upgrading.
+
+### Features
+
+* rename manual idle pause and install vigilctl manual ([#61](https://github.com/washkinazy/vigil/issues/61)) ([6c7b8f2](https://github.com/washkinazy/vigil/commit/6c7b8f20ce78a095b0af59befa55764486a7f013))
+
 ## [0.13.2](https://github.com/washkinazy/vigil/compare/v0.13.1...v0.13.2) (2026-12-31)
 
 
