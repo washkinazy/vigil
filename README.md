@@ -106,11 +106,10 @@ Use `vigilctl status --json` for machine-readable status. The `explain` command
 accepts `display`, `lock`, or `suspend`.
 
 For a tray button, start `vigil-tray.service` alongside `vigil.service` and enable
-your panel's tray module. Click to toggle; scroll up to enable keep-awake or down
-to disable it.
-Right-click for 30/60/90-minute pauses and the remaining pause time.
-The tray shows Automatic, Keep awake, or Paused with the inhibition reason.
-It shows Unavailable if it cannot get the daemon's status.
+your panel's tray module. Left-click to switch between **Automatic** and
+**Disabled** (keep awake). Right-click to see the current mode and why any
+actions are paused. The tray shows **Unavailable** when it cannot get the
+daemon's status. Use `vigilctl keep-awake 30m` for a timed pause.
 If upgrading from a setup that used `vigilctl waybar` or `vigilctl waybar --watch`,
 remove the custom module from your panel configuration and enable its built-in
 tray module.

@@ -233,6 +233,7 @@ user service cannot find it on its `PATH`. [DDC display selection](https://www.d
 ### Pause automatic actions for a fixed time
 
 Run `vigilctl keep-awake 30m` for a presentation or a timed session. Run
-`vigilctl automatic` to end the pause early. The tray also offers timed
-pauses from its context menu. When a pause ends, normal activity inhibitors
+`vigilctl automatic` or left-click the tray icon to end the pause early.
+Right-click the tray icon to see the remaining time, the current mode, and
+any actions paused by activity. When a pause ends, normal activity inhibitors
 and idle countdowns apply.

@@ -1,20 +1,15 @@
 //! StatusNotifierItem client. The daemon owns every timer and policy decision.
-use ksni::{
-    Orientation, TrayMethods,
-    menu::{CheckmarkItem, StandardItem},
-};
+use ksni::{TrayMethods, menu::StandardItem};
 use std::{path::PathBuf, time::Duration};
 use tokio::sync::mpsc;
-use vigil_core::{Request, Status, markup};
+use vigil_core::{ACTIONS, Action, Request, Status, markup};
 
 fn label(s: &Status) -> String {
     if let Some(caffeine) = &s.caffeine {
         caffeine.remaining_seconds.map_or_else(
-            || "Keep awake".into(),
-            |n| format!("Keep awake — {} min", n.div_ceil(60)),
+            || "Disabled — Keep awake".into(),
+            |n| format!("Disabled — Keep awake ({} min remaining)", n.div_ceil(60)),
         )
-    } else if let Some(reason) = s.inhibitors.first() {
-        format!("Paused: {}", reason.reason)
     } else {
         "Automatic".into()
     }
@@ -26,18 +21,38 @@ fn heading(s: &Status) -> String {
         if s.dry_run { " (dry-run)" } else { "" }
     )
 }
-fn tooltip_details(s: &Status) -> String {
-    let title_reason = s.caffeine.is_none().then(|| s.inhibitors.first()).flatten();
+fn inhibition_details(s: &Status) -> Vec<String> {
     let mut lines = Vec::new();
     for inhibitor in &s.inhibitors {
-        if inhibitor.id == "caffeine"
-            || title_reason.is_some_and(|first| first.reason == inhibitor.reason)
-            || lines.contains(&inhibitor.reason)
-        {
+        if inhibitor.id == "caffeine" || inhibitor.scope.is_empty() {
             continue;
         }
-        lines.push(inhibitor.reason.clone());
+        let actions = if ACTIONS
+            .iter()
+            .all(|action| inhibitor.scope.contains(action))
+        {
+            "Idle actions".into()
+        } else {
+            inhibitor
+                .scope
+                .iter()
+                .map(|action| match action {
+                    Action::Display => "Screen off",
+                    Action::Lock => "Lock",
+                    Action::Suspend => "Suspend",
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let reason = format!("{actions} inhibited — {}", inhibitor.reason);
+        if !lines.contains(&reason) {
+            lines.push(reason);
+        }
     }
+    lines
+}
+fn tooltip_details(s: &Status) -> String {
+    let mut lines = inhibition_details(s);
     lines.extend(
         s.health
             .iter()
@@ -56,17 +71,6 @@ impl Indicator {
     fn keep_awake(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.caffeine.is_some())
     }
-    fn available(&self) -> bool {
-        self.status.is_some() && !self.pending
-    }
-    fn send(&mut self, command: Request) {
-        if self.available() {
-            match self.commands.try_send(command) {
-                Ok(()) => self.pending = true,
-                Err(_) => self.error = Some("Tray command queue unavailable".into()),
-            }
-        }
-    }
     fn label(&self) -> String {
         let Some(status) = &self.status else {
             return "Vigil — Unavailable".into();
@@ -82,27 +86,15 @@ impl ksni::Tray for Indicator {
         self.label()
     }
     fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
-        self.send(Request::Toggle);
-    }
-    fn scroll(&mut self, delta: i32, orientation: Orientation, _xdg_token: Option<String>) {
-        if !matches!(orientation, Orientation::Vertical) || delta == 0 {
-            return;
-        }
-        if delta > 0 && !self.keep_awake() {
-            self.send(Request::KeepAwake { seconds: None });
-        } else if delta < 0 && self.keep_awake() {
-            self.send(Request::Automatic);
+        if self.status.is_some() && !self.pending {
+            match self.commands.try_send(Request::Toggle) {
+                Ok(()) => self.pending = true,
+                Err(_) => self.error = Some("Tray command queue unavailable".into()),
+            }
         }
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        icons(
-            self.keep_awake()
-                || self
-                    .status
-                    .as_ref()
-                    .is_some_and(|s| !s.inhibitors.is_empty()),
-            self.status.is_none(),
-        )
+        icons(self.keep_awake(), self.status.is_none())
     }
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
@@ -117,46 +109,23 @@ impl ksni::Tray for Indicator {
         }
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        let mut menu = vec![
-            CheckmarkItem {
-                label: "Keep awake".into(),
-                checked: self.keep_awake(),
-                enabled: self.available(),
-                activate: Box::new(|tray: &mut Self, _| tray.send(Request::Toggle)),
-                ..Default::default()
-            }
-            .into(),
-            ksni::MenuItem::Separator,
-        ];
-        if let Some(seconds) = self
+        let details = self
             .status
             .as_ref()
-            .and_then(|s| s.caffeine.as_ref())
-            .and_then(|c| c.remaining_seconds)
-        {
-            menu.push(
+            .map(inhibition_details)
+            .unwrap_or_default();
+        std::iter::once(self.label())
+            .chain(details)
+            .map(|label| {
                 StandardItem {
-                    label: format!("Keep awake: {} min remaining", seconds.div_ceil(60)),
+                    // DBusMenu reserves underscores for keyboard mnemonics.
+                    label: label.replace('_', "__"),
                     enabled: false,
                     ..Default::default()
                 }
-                .into(),
-            );
-        }
-        menu.extend([30, 60, 90].into_iter().map(|minutes| {
-            StandardItem {
-                label: format!("Keep awake for {minutes} minutes"),
-                enabled: self.available(),
-                activate: Box::new(move |tray: &mut Self, _| {
-                    tray.send(Request::KeepAwake {
-                        seconds: Some(minutes * 60),
-                    })
-                }),
-                ..Default::default()
-            }
-            .into()
-        }));
-        menu
+                .into()
+            })
+            .collect()
     }
 }
 
@@ -235,10 +204,13 @@ pub async fn run(path: PathBuf) -> Result<(), String> {
                 Request::Status
             }
         };
+        let toggled = matches!(command, Request::Toggle);
         let response = crate::request(&path, command).await;
         handle
             .update(move |tray| {
-                tray.pending = false;
+                if toggled {
+                    tray.pending = false;
+                }
                 match response {
                     Ok(response) => {
                         tray.status = response.status;
@@ -286,62 +258,68 @@ mod tests {
             received,
         )
     }
-    #[tokio::test]
-    async fn activation_and_timed_menu_send_daemon_commands_without_optimism() {
+    #[test]
+    fn left_click_queues_one_toggle_without_changing_displayed_mode() {
         let (mut tray, mut received) = indicator();
         tray.activate(0, 0, None);
-        assert!(matches!(received.recv().await, Some(Request::Toggle)));
-        assert!(tray.pending);
-        assert!(!tray.keep_awake());
-        tray.pending = false;
-        let menu = tray.menu();
-        assert!(
-            !menu
-                .iter()
-                .any(|item| matches!(item, ksni::MenuItem::Submenu(_)))
-        );
-        for (item, seconds) in menu[2..].iter().zip([1800, 3600, 5400]) {
-            tray.pending = false;
-            let ksni::MenuItem::Standard(item) = item else {
-                panic!("missing duration")
-            };
-            (item.activate)(&mut tray, None);
-            assert!(
-                matches!(received.recv().await, Some(Request::KeepAwake { seconds: Some(n) }) if n == seconds)
-            );
-        }
-    }
-    #[tokio::test]
-    async fn scroll_sets_manual_state_and_does_not_extend_a_timed_pause() {
-        let (mut tray, mut received) = indicator();
-        tray.scroll(1, Orientation::Horizontal, None);
-        tray.scroll(0, Orientation::Vertical, None);
-        tray.scroll(-1, Orientation::Vertical, None);
+        tray.activate(0, 0, None);
+        assert!(matches!(received.try_recv(), Ok(Request::Toggle)));
         assert!(received.try_recv().is_err());
-        tray.scroll(120, Orientation::Vertical, None);
-        assert!(matches!(
-            received.recv().await,
-            Some(Request::KeepAwake { seconds: None })
-        ));
+        assert_eq!(tray.label(), "Vigil — Automatic");
+
         tray.pending = false;
+        tray.status = None;
+        tray.activate(0, 0, None);
+        assert!(received.try_recv().is_err());
+        assert_eq!(tray.label(), "Vigil — Unavailable");
+    }
+
+    #[test]
+    fn menu_only_contains_read_only_status_rows() {
+        let (mut tray, mut received) = indicator();
+        let menu_labels = |tray: &mut Indicator| {
+            tray.menu()
+                .into_iter()
+                .map(|item| {
+                    let ksni::MenuItem::Standard(item) = item else {
+                        panic!("expected a status row");
+                    };
+                    assert!(!item.enabled);
+                    (item.activate)(tray, None);
+                    item.label
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(menu_labels(&mut tray), ["Vigil — Automatic"]);
+
+        let status = tray.status.as_mut().unwrap();
+        status.inhibitors.push(vigil_core::Inhibitor {
+            id: "media:spotify".into(),
+            reason: "Spotify".into(),
+            scope: vec![Action::Suspend],
+        });
+        assert_eq!(
+            menu_labels(&mut tray),
+            ["Vigil — Automatic", "Suspend inhibited — Spotify"]
+        );
+
         tray.status.as_mut().unwrap().caffeine = Some(vigil_core::CaffeineStatus {
             remaining_seconds: Some(61),
         });
-        tray.scroll(120, Orientation::Vertical, None);
-        assert!(received.try_recv().is_err());
-        let menu = tray.menu();
-        let ksni::MenuItem::Standard(item) = &menu[2] else {
-            panic!("missing countdown")
-        };
-        assert_eq!(item.label, "Keep awake: 2 min remaining");
-        assert!(!item.enabled);
-        tray.scroll(-120, Orientation::Vertical, None);
-        assert!(matches!(received.recv().await, Some(Request::Automatic)));
-        tray.pending = false;
+        assert_eq!(
+            menu_labels(&mut tray),
+            [
+                "Vigil — Disabled — Keep awake (2 min remaining)",
+                "Suspend inhibited — Spotify"
+            ]
+        );
+        tray.scroll(120, ksni::Orientation::Vertical, None);
+        tray.scroll(-120, ksni::Orientation::Vertical, None);
         tray.status = None;
-        tray.scroll(120, Orientation::Vertical, None);
+        assert_eq!(menu_labels(&mut tray), ["Vigil — Unavailable"]);
         assert!(received.try_recv().is_err());
     }
+
     #[test]
     fn icons_have_native_sizes_and_antialiased_edges() {
         for (disabled, unavailable) in [(false, false), (true, false), (false, true)] {
@@ -377,7 +355,10 @@ mod tests {
             reason: "Keep awake".into(),
             scope: vigil_core::ACTIONS.to_vec(),
         });
-        assert_eq!(tray.tool_tip().title, "Vigil — Keep awake — 30 min");
+        assert_eq!(
+            tray.tool_tip().title,
+            "Vigil — Disabled — Keep awake (30 min remaining)"
+        );
         assert!(tray.tool_tip().description.is_empty());
         let status = tray.status.as_mut().unwrap();
         status.inhibitors.push(vigil_core::Inhibitor {
@@ -390,33 +371,7 @@ mod tests {
             .insert("mpris".into(), "Unavailable <&>".into());
         assert_eq!(
             tray.tool_tip().description,
-            "Music &lt;&amp;&gt;\nmpris: Unavailable &lt;&amp;&gt;"
+            "Idle actions inhibited — Music &lt;&amp;&gt;\nmpris: Unavailable &lt;&amp;&gt;"
         );
-    }
-    #[test]
-    fn application_pause_is_visible_without_enabling_caffeine() {
-        let (mut tray, mut received) = indicator();
-        tray.status
-            .as_mut()
-            .unwrap()
-            .inhibitors
-            .push(vigil_core::Inhibitor {
-                id: "audio".into(),
-                reason: "Music".into(),
-                scope: vigil_core::ACTIONS.to_vec(),
-            });
-        assert_eq!(tray.label(), "Vigil — Paused: Music");
-        assert_eq!(tray.icon_pixmap()[0].data, icons(true, false)[0].data);
-        assert!(tray.tool_tip().description.is_empty());
-        let menu = tray.menu();
-        let ksni::MenuItem::Checkmark(item) = &menu[0] else {
-            panic!("missing Keep awake")
-        };
-        assert!(!item.checked);
-        tray.status = None;
-        tray.activate(0, 0, None);
-        assert!(received.try_recv().is_err());
-        assert!(!tray.available());
-        assert_eq!(tray.label(), "Vigil — Unavailable");
     }
 }
