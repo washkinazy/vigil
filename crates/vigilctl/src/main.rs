@@ -123,7 +123,7 @@ See man vigilctl for details."
         "wake" if args.len() == 1 => Request::Wake,
         "toggle" if args.len() == 1 => Request::Toggle,
         "reload" if args.len() == 1 => Request::Reload,
-        "pause" | "keep-awake" if args.len() <= 2 => Request::Pause {
+        "pause" if args.len() <= 2 => Request::Pause {
             seconds: args.get(1).map(|s| duration(s)).transpose()?,
         },
         _ => return Err("unsupported command or arguments; see --help".into()),
@@ -190,20 +190,6 @@ See man vigilctl for details."
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn pause_accepts_both_socket_spellings_and_sends_the_compatible_command() {
-        let pause = Request::Pause { seconds: Some(30) };
-        let wire = serde_json::to_value(&pause).unwrap();
-        assert_eq!(wire["command"], "keep-awake");
-        for command in ["keep-awake", "pause"] {
-            let data = serde_json::json!({ "command": command, "seconds": 30 });
-            assert!(matches!(
-                serde_json::from_value(data),
-                Ok(Request::Pause { seconds: Some(30) })
-            ));
-        }
-    }
-
     #[test]
     fn terminal_output_preserves_names_and_escapes_controls() {
         assert_eq!(

@@ -24,9 +24,7 @@ fn heading(s: &Status) -> String {
 fn inhibition_details(s: &Status) -> Vec<String> {
     let mut lines = Vec::new();
     for inhibitor in &s.inhibitors {
-        if matches!(inhibitor.id.as_str(), "manual-pause" | "caffeine")
-            || inhibitor.scope.is_empty()
-        {
+        if inhibitor.id == "manual-pause" || inhibitor.scope.is_empty() {
             continue;
         }
         let actions = if ACTIONS
