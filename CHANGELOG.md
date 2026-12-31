@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.1](https://github.com/washkinazy/vigil/compare/v0.14.0...v0.14.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* use pause as the sole manual idle command ([#63](https://github.com/washkinazy/vigil/issues/63)) ([1a3043b](https://github.com/washkinazy/vigil/commit/1a3043b12dc7376e3fae63ce415b6f55c165db37))
+
 ## [0.14.0](https://github.com/washkinazy/vigil/compare/v0.13.2...v0.14.0) (2026-12-31)
 
 
