@@ -21,6 +21,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    # Pause COPR submissions while repository and project names are under review.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:45
     timeout-minutes: 15
