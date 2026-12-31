@@ -21,8 +21,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    # Keep COPR paused unless publishing is explicitly enabled for this repository.
-    if: ${{ vars.COPR_PUBLISH_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:45
     timeout-minutes: 15
@@ -54,7 +52,7 @@ jobs:
           config=$(mktemp)
           trap 'rm -f "$config"' EXIT
           printf '%s\n' "$COPR_CONFIG" > "$config"
-          copr-cli --config "$config" buildscm washkinazy/vShell \
+          copr-cli --config "$config" buildscm washkinazy/wayland-utils \
             --clone-url https://github.com/washkinazy/vigil.git \
             --type git --commit "$RELEASE_TAG" \
             --subdir packaging --spec vigil.spec --method rpkg --enable-net on --nowait

@@ -28,15 +28,16 @@ systemd for suspend. [Complete configuration](docs/configuration.md#start-with-a
 
 ### Fedora COPR
 
-Install Vigil from [washkinazy/vShell](https://copr.fedorainfracloud.org/coprs/washkinazy/vShell/).
+Vigil builds for Fedora 45 and Fedora Rawhide. Install it from
+[washkinazy/wayland-utils](https://copr.fedorainfracloud.org/coprs/washkinazy/wayland-utils/).
 
 ```sh
-sudo dnf copr enable washkinazy/vShell
+sudo dnf copr enable washkinazy/wayland-utils
 sudo dnf install vigil
 ```
 
-COPR publishing is opt-in, so the available RPM can lag behind GitHub releases.
-To build the current code, see [From source](#from-source).
+Each new release created by Release Please queues a COPR build. To build the
+current code, see [From source](#from-source).
 
 The RPM installs the user services and ships the example configuration under
 `/usr/share/doc/vigil/`. To set up Vigil, create
