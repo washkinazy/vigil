@@ -8,7 +8,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1] / "assets/tray"
 with tempfile.TemporaryDirectory(prefix="vigil-icons-") as directory:
     for name in ("enabled", "disabled", "unavailable"):
-        for size in (16, 22, 24, 32, 48):
+        for size in (16, 22, 24, 32, 48, 64, 96):
             png = Path(directory) / "icon.png"
             subprocess.run([
                 "inkscape", str(root / f"{name}.svg"), "--export-type=png",

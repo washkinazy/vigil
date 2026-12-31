@@ -1,4 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#d8dee9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M9.5 6.3A11 11 0 0 1 12 6c4.3 0 7.4 2.4 9.5 6a17 17 0 0 1-2.4 3.2M15.9 17.3A12 12 0 0 1 12 18c-4.3 0-7.4-2.4-9.5-6A17 17 0 0 1 6 7.9"/>
-  <path d="M9.3 11.3a2.8 2.8 0 0 0 3.4 3.4M3.5 3.5l17 17"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <defs>
+    <mask id="slash-gap" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+      <path d="M0 0h24v24H0Z" fill="white"/>
+      <path d="M0 0l24 24" stroke="black" stroke-width="5.4"/>
+    </mask>
+  </defs>
+  <g mask="url(#slash-gap)">
+    <path d="M2.5 12C5.1 7.9 8.2 5.8 12 5.8s6.9 2.1 9.5 6.2c-2.6 4.1-5.7 6.2-9.5 6.2S5.1 16.1 2.5 12Z"
+          fill="none" stroke="#d8dee9" stroke-width="2.2" stroke-linejoin="round"/>
+  </g>
+  <path d="M3.6 3.6l16.8 16.8" stroke="#d8dee9" stroke-width="2.4" stroke-linecap="round"/>
 </svg>
