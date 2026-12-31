@@ -15,11 +15,10 @@ for the required `CI` check and an up-to-date branch before merging. Owner-autho
 PRs and Cargo-only Dependabot PRs are squash-merged once ready and all applicable
 checks, including required `CI`, have passed on the current head. Other authors’
 PRs require a manual merge. Merging the release PR creates `vX.Y.Z` and a GitHub
-release. The same Actions workflow
-then submits that tag to `washkinazy/vigil` using `copr-cli buildscm` and `rpkg`.
-The RPM source URL uses the version tag too, so builds never fetch a moving main
-archive. The existing initial `0.1.0` build is the baseline; this configuration
-does not republish or increment it on installation.
+release. The same Actions workflow submits that tag to
+[washkinazy/vShell](https://copr.fedorainfracloud.org/coprs/washkinazy/vShell/)
+using `copr-cli buildscm` and `rpkg`. The RPM source URL points to the version
+tag as well.
 
 ## One-time setup
 
@@ -31,11 +30,12 @@ does not republish or increment it on installation.
      the repository owner/organization.
    - `COPR_CONFIG`: the complete INI configuration from the
      [COPR API configuration](https://copr.fedorainfracloud.org/api/), including
-     the `[copr-cli]` section. This secret is already configured in this repo.
-     Its account must have build permission on `washkinazy/vigil`.
-2. In COPR, leave the project's Fedora targets and **Build networking** enabled.
-   Disable **Auto-rebuild** on the `vigil` package. Disable/remove the old COPR
-   push webhook in GitHub if one was added. Actions now submits releases directly.
+     the `[copr-cli]` section. Its account must have build permission on
+     `washkinazy/vShell`.
+2. Enable the desired Fedora targets in `washkinazy/vShell`. The workflow
+   requests build networking with each submission. If the `vigil` package
+   uses **Auto-rebuild** or an old COPR push webhook, disable them so releases
+   are submitted once, by Actions.
 3. Enable repository auto-merge and apply `.github/main-ruleset.json` as a GitHub
    branch ruleset. It requires PRs, resolved review threads, and the `CI` check
    from GitHub Actions; it prevents deletion and force pushes with no bypass actors.
@@ -43,11 +43,13 @@ does not republish or increment it on installation.
    checks for every PR. Checked auto-merge uses the same repository-scoped token
    so the squash merge triggers Release Please. Generated release PRs run version
    and release-config validation; their Fedora matrix is skipped only when the
-   diff contains release metadata alone. CI-only and documentation-only PRs also
-   skip the Fedora matrix. Rust, dependency, packaging, build/install script, and
-   unrecognized changes run the full matrix. Workflow validation and CI-selection
-   tests run on every PR, alongside release validation.
-   Checks run on PRs and manual dispatch, not again on pushes to `main`.
+   diff contains release metadata alone. CI-only changes also skip the Fedora
+   matrix. Rust, dependency, packaging, build/install script, and unrecognized
+   changes run the full matrix.
+   Markdown-only PRs use the lightweight classification and `CI` gate.
+   Other PRs also run workflow validation and CI-selection tests, RustSec, and
+   release-config validation. `Check Vigil` runs for PRs and manual dispatch.
+   A Markdown-only push to `main` skips release and COPR jobs.
 
 ## Dependency updates
 
@@ -68,14 +70,15 @@ The submission passes all source settings each time:
 | Subdirectory | `packaging` |
 | Spec file | `vigil.spec` |
 | Build method | `rpkg` |
+| Project | `washkinazy/vShell` |
 
 The submission job prints the COPR build URL and exits after queuing it;
 GitHub submission success does not mean the COPR build has finished. COPR signs
 and publishes successful RPMs in the existing repository. If submission fails,
 rerun the failed job. For a failed COPR build or a deliberate rebuild, run
-**Actions → Build COPR release → Run workflow** on `main` and supply the existing
-tag. This builds tags created after the automation was installed. A rerun may
-create another COPR build of the same version; it never increments a version.
+**Actions → Build COPR release → Run workflow** on `main` and supply an existing
+`vX.Y.Z` tag. The tagged checkout must contain the version checker and matching
+package version. A rerun can queue another build for the same tag.
 
 ## Version files
 
