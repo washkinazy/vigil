@@ -36,8 +36,8 @@ sudo dnf copr enable washkinazy/wayland-utils
 sudo dnf install vigil
 ```
 
-Each new GitHub release queues a COPR build. To build the current code, see
-[From source](#from-source).
+Each new release created by Release Please queues a COPR build. To build the
+current code, see [From source](#from-source).
 
 The RPM installs the user services and ships the example configuration under
 `/usr/share/doc/vigil/`. To set up Vigil, create
