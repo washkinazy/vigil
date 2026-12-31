@@ -52,7 +52,7 @@ jobs:
           config=$(mktemp)
           trap 'rm -f "$config"' EXIT
           printf '%s\n' "$COPR_CONFIG" > "$config"
-          copr-cli --config "$config" buildscm washkinazy/vigil \
+          copr-cli --config "$config" buildscm washkinazy/vShell \
             --clone-url https://github.com/washkinazy/vigil.git \
             --type git --commit "$RELEASE_TAG" \
-            --subdir packaging --spec vigil.spec --method rpkg --nowait
+            --subdir packaging --spec vigil.spec --method rpkg --enable-net on --nowait
