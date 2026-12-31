@@ -16,7 +16,6 @@ BuildRequires:  gcc
 BuildRequires:  systemd-rpm-macros
 Requires:       systemd
 Requires:       pipewire-utils
-Requires:       niri
 
 %description
 Vigil coordinates idle timers, activity inhibition, display power, locking,

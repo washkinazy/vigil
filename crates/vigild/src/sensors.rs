@@ -178,7 +178,9 @@ mod tests {
     #[test]
     fn pipewire_playback_uses_first_matched_app_property_and_excludes_recording() {
         let c = Config::parse(
-            r#"
+            &[
+                crate::TEST_ACTIONS_KDL,
+                r#"
             activity {
                 recording-scope "screen-off"
                 app "com.example.Player" { inhibit "suspend"; }
@@ -186,6 +188,8 @@ mod tests {
                 app "player" { inhibit "screen-off"; }
             }
             "#,
+            ]
+            .concat(),
         )
         .unwrap()
         .activity;

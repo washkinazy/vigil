@@ -5,7 +5,7 @@ use tokio::{
     process::Command,
     time::{Instant, sleep, timeout},
 };
-use vigil_core::Commands;
+use vigil_core::{Commands, Locker};
 
 async fn read_output(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, String> {
     const LIMIT: u64 = 65_536;
@@ -131,9 +131,13 @@ async fn run(args: &[&str], seconds: u64) -> Result<String, String> {
 }
 
 pub async fn lock(c: &Commands, limit: u64) -> Result<(), String> {
-    if let Some(argv) = &c.lock_command {
-        return execute(argv, limit).await;
-    }
+    let unit = match &c.locker {
+        Some(Locker::Command(argv)) => return execute(argv, limit).await,
+        Some(Locker::NotifyUnit(unit)) => unit.as_str(),
+        None => {
+            return Err("no locker configured; set `locker` or `lock-unit` in `general`".into());
+        }
+    };
 
     let kind = run(
         &[
@@ -142,7 +146,7 @@ pub async fn lock(c: &Commands, limit: u64) -> Result<(), String> {
             "show",
             "--property=Type",
             "--value",
-            &c.lock_unit,
+            unit,
         ],
         2,
     )
@@ -150,11 +154,7 @@ pub async fn lock(c: &Commands, limit: u64) -> Result<(), String> {
     if kind.trim() != "notify" {
         return Err("locker must use Type=notify to confirm lock completion".into());
     }
-    execute(
-        &["systemctl", "--user", "start", "--no-block", &c.lock_unit],
-        2,
-    )
-    .await?;
+    execute(&["systemctl", "--user", "start", "--no-block", unit], 2).await?;
     let deadline = Instant::now() + Duration::from_secs(limit);
     loop {
         let state = run(
@@ -164,7 +164,7 @@ pub async fn lock(c: &Commands, limit: u64) -> Result<(), String> {
                 "show",
                 "--property=ActiveState",
                 "--value",
-                &c.lock_unit,
+                unit,
             ],
             2,
         )
@@ -195,7 +195,9 @@ mod tests {
             (vec!["sleep", "5"], Some("timed out")),
         ] {
             let commands = Commands {
-                lock_command: Some(argv.into_iter().map(String::from).collect()),
+                locker: Some(Locker::Command(
+                    argv.into_iter().map(String::from).collect(),
+                )),
                 ..Commands::default()
             };
             let result = lock(&commands, 1).await;
@@ -204,6 +206,11 @@ mod tests {
                 None => assert!(result.is_ok()),
             }
         }
+    }
+    #[tokio::test]
+    async fn lock_fails_without_an_explicit_locker() {
+        let error = lock(&Commands::default(), 1).await.unwrap_err();
+        assert!(error.contains("no locker configured"));
     }
     #[tokio::test]
     async fn subprocess_failure_and_timeout() {

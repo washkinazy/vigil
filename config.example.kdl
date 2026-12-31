@@ -1,6 +1,7 @@
 general {
-    // The locker unit must use Type=notify to confirm the session is locked.
-    lock-unit "wm-lock.service"
+    // Select a locker that confirms the session is locked.
+    command "visor-lock" "visor" "lock"
+    locker "visor-lock"
     lock-timeout "10s"
     retry "30s"
 

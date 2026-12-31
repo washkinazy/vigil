@@ -81,12 +81,16 @@ pub enum Fullscreen {
 }
 #[derive(Debug, Clone)]
 pub struct Commands {
-    pub lock_command: Option<Vec<String>>,
-    pub lock_unit: String,
+    pub locker: Option<Locker>,
     pub lock_timeout_seconds: u64,
     pub display_off: Vec<String>,
     pub display_on: Vec<String>,
     pub suspend: Vec<String>,
+}
+#[derive(Debug, Clone)]
+pub enum Locker {
+    Command(Vec<String>),
+    NotifyUnit(String),
 }
 impl Default for Timeouts {
     fn default() -> Self {
@@ -130,22 +134,11 @@ impl ActivityConfig {
 impl Default for Commands {
     fn default() -> Self {
         Self {
-            lock_command: None,
-            lock_unit: "wm-lock.service".into(),
+            locker: None,
             lock_timeout_seconds: 10,
-            display_off: vec![
-                "niri".into(),
-                "msg".into(),
-                "action".into(),
-                "power-off-monitors".into(),
-            ],
-            display_on: vec![
-                "niri".into(),
-                "msg".into(),
-                "action".into(),
-                "power-on-monitors".into(),
-            ],
-            suspend: vec!["systemctl".into(), "suspend".into()],
+            display_off: Vec::new(),
+            display_on: Vec::new(),
+            suspend: Vec::new(),
         }
     }
 }
@@ -160,13 +153,16 @@ impl Config {
         if self.timeouts.retry_seconds == 0 {
             return Err("retry must be positive".into());
         }
-        if self.commands.lock_command.is_none()
-            && (self.commands.lock_unit.is_empty()
-                || self.commands.lock_unit.starts_with('-')
-                || !self.commands.lock_unit.ends_with(".service"))
-        {
-            return Err("lock-unit must name a systemd notify service".into());
-        }
+        let lock_argv = match self.commands.locker.as_ref() {
+            Some(Locker::Command(argv)) => Some(argv),
+            Some(Locker::NotifyUnit(unit)) => {
+                if unit.starts_with('-') || !unit.ends_with(".service") {
+                    return Err("lock-unit must name a systemd notify service".into());
+                }
+                None
+            }
+            None => return Err("general must specify a `locker` or `lock-unit`".into()),
+        };
         let mut names = BTreeSet::new();
         for step in &self.steps {
             if step.name.is_empty() {
@@ -176,21 +172,22 @@ impl Config {
                 return Err(format!("duplicate step `{}`", step.name));
             }
         }
-        for argv in self
-            .commands
-            .lock_command
+        for (setting, argv) in [
+            ("`screen-off` `run`", &self.commands.display_off),
+            ("`screen-off` `resume`", &self.commands.display_on),
+            ("`suspend` `run`", &self.commands.suspend),
+        ] {
+            if argv.first().is_none_or(String::is_empty) {
+                return Err(format!(
+                    "{setting} must reference a command defined in `general`"
+                ));
+            }
+        }
+        let step_commands = self
+            .steps
             .iter()
-            .chain([
-                &self.commands.display_on,
-                &self.commands.display_off,
-                &self.commands.suspend,
-            ])
-            .chain(
-                self.steps
-                    .iter()
-                    .flat_map(|step| std::iter::once(&step.run).chain(&step.resume)),
-            )
-        {
+            .flat_map(|step| std::iter::once(&step.run).chain(&step.resume));
+        for argv in lock_argv.into_iter().chain(step_commands) {
             if argv.is_empty() || argv[0].is_empty() {
                 return Err("action commands must have a nonempty executable".into());
             }
