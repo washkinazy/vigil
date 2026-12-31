@@ -15,10 +15,14 @@ for the required `CI` check and an up-to-date branch before merging. Owner-autho
 PRs and Cargo-only Dependabot PRs are squash-merged once ready and all applicable
 checks, including required `CI`, have passed on the current head. Other authors’
 PRs require a manual merge. Merging the release PR creates `vX.Y.Z` and a GitHub
-release. The same Actions workflow submits that tag to
+release. With COPR publishing enabled, the same Actions workflow submits that tag to
 [washkinazy/vShell](https://copr.fedorainfracloud.org/coprs/washkinazy/vShell/)
 using `copr-cli buildscm` and `rpkg`. The RPM source URL points to the version
 tag as well.
+
+Both release-triggered and manual submissions require the repository variable
+`COPR_PUBLISH_ENABLED` to be set to `true`. An unset or different value skips
+COPR submission while GitHub release creation continues.
 
 ## One-time setup
 
@@ -32,6 +36,8 @@ tag as well.
      [COPR API configuration](https://copr.fedorainfracloud.org/api/), including
      the `[copr-cli]` section. Its account must have build permission on
      `washkinazy/vShell`.
+   - Under **Variables**, set `COPR_PUBLISH_ENABLED` to `true` when you want to
+     enable submissions.
 2. Enable the desired Fedora targets in `washkinazy/vShell`. The workflow
    requests build networking with each submission. If the `vigil` package
    uses **Auto-rebuild** or an old COPR push webhook, disable them so releases
@@ -75,7 +81,8 @@ The submission passes all source settings each time:
 The submission job prints the COPR build URL and exits after queuing it;
 GitHub submission success does not mean the COPR build has finished. COPR signs
 and publishes successful RPMs in the existing repository. If submission fails,
-rerun the failed job. For a failed COPR build or a deliberate rebuild, run
+rerun the failed job. To publish an existing tag after a pause, retry a failed
+COPR build, or deliberately rebuild a tag, enable COPR publishing and run
 **Actions → Build COPR release → Run workflow** on `main` and supply an existing
 `vX.Y.Z` tag. The tagged checkout must contain the version checker and matching
 package version. A rerun can queue another build for the same tag.

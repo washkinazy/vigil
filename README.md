@@ -30,6 +30,9 @@ sudo dnf copr enable washkinazy/vShell
 sudo dnf install vigil
 ```
 
+COPR publishing is opt-in, so the available RPM can lag behind GitHub releases.
+To build the current code, see [From source](#from-source).
+
 The RPM installs the user services and ships the example configuration under
 `/usr/share/doc/vigil/`. Vigil uses built-in defaults when its configuration
 file is absent.
