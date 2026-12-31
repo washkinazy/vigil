@@ -25,6 +25,7 @@ pub enum Event {
     EffectiveIdle(bool),
     Health(String, Option<String>),
     Sleep(bool),
+    SleepSnapshot(bool),
     LockRequested,
     Sensors(u64, Vec<Inhibitor>, BTreeMap<String, String>),
     Control(Request, oneshot::Sender<Response>),
@@ -633,7 +634,8 @@ impl Runtime {
                 self.sensors = list;
                 self.sensor_health = health;
             }
-            Event::Sleep(preparing) => {
+            Event::SleepSnapshot(preparing) if self.sleeping == preparing => return,
+            Event::Sleep(preparing) | Event::SleepSnapshot(preparing) => {
                 self.sleeping = preparing;
                 if !preparing {
                     self.policy.activity(now);
@@ -991,6 +993,36 @@ mod tests {
         r.tick(14000).await;
         finish(&mut r, 14001).await;
         assert!(!r.blanked);
+    }
+    #[tokio::test]
+    async fn sleep_snapshot_recovers_a_missed_resume_without_resetting_awake_timers() {
+        let mut r = runtime();
+        only_suspend(&mut r);
+        r.event(Event::SleepSnapshot(false), 10).await;
+        assert_eq!(r.policy.elapsed(10), 10);
+        assert!(!r.wake_requested);
+
+        r.event(Event::Sleep(true), 20).await;
+        r.event(
+            Event::Health("logind".into(), Some("disconnected".into())),
+            21,
+        )
+        .await;
+        r.event(Event::SleepSnapshot(true), 22).await;
+        r.tick(2000).await;
+        assert!(r.pending.is_none());
+
+        r.event(Event::SleepSnapshot(false), 2001).await;
+        r.event(Event::Health("logind".into(), None), 2001).await;
+        assert_eq!(r.policy.elapsed(2001), 0);
+        r.tick(2001).await;
+        assert!(matches!(r.pending.as_ref().unwrap().work, Work::Wake));
+        finish(&mut r, 2002).await;
+        r.tick(3801).await;
+        assert!(matches!(
+            r.pending.as_ref().unwrap().work,
+            Work::PrepareSuspend
+        ));
     }
     #[tokio::test]
     async fn reload_preserves_caffeine_rejects_invalid_config_and_stale_observations() {
