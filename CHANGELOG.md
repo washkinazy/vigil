@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/washkinazy/vigil/compare/v0.9.1...v0.10.0) (2026-12-31)
+
+
+### Features
+
+* use KDL for Vigil configuration ([#43](https://github.com/washkinazy/vigil/issues/43)) ([fef5b3b](https://github.com/washkinazy/vigil/commit/fef5b3b6b6c783f85e33df480c20ace51df2c861))
+
 ## [0.9.1](https://github.com/washkinazy/vigil/compare/v0.9.0...v0.9.1) (2026-12-31)
 
 
