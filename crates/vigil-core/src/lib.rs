@@ -358,16 +358,16 @@ impl Policy {
     }
 }
 
-/// A single session-scoped caffeine override, using monotonic deadlines.
+/// A single session-scoped manual idle pause, using monotonic deadlines.
 #[derive(Debug, Default, Clone)]
-pub struct Caffeine {
+pub struct IdlePause {
     until: Option<Option<u64>>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CaffeineStatus {
+pub struct PauseStatus {
     pub remaining_seconds: Option<u64>,
 }
-impl Caffeine {
+impl IdlePause {
     pub fn set(&mut self, now: u64, seconds: Option<u64>) -> Result<(), String> {
         if seconds == Some(0) {
             return Err("duration must be positive".into());
@@ -388,10 +388,10 @@ impl Caffeine {
             self.until = Some(None);
         }
     }
-    pub fn status(&self, now: u64) -> Option<CaffeineStatus> {
+    pub fn status(&self, now: u64) -> Option<PauseStatus> {
         self.until
             .filter(|until| until.is_none_or(|until| now < until))
-            .map(|until| CaffeineStatus {
+            .map(|until| PauseStatus {
                 remaining_seconds: until.map(|until| until - now),
             })
     }
@@ -401,8 +401,14 @@ impl Caffeine {
 #[serde(tag = "command", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
     Status,
-    Explain { action: Action },
-    KeepAwake { seconds: Option<u64> },
+    Explain {
+        action: Action,
+    },
+    // Preserve the socket command spelling across client and daemon upgrades.
+    #[serde(rename = "keep-awake", alias = "pause")]
+    Pause {
+        seconds: Option<u64>,
+    },
     Automatic,
     Toggle,
     Reload,
@@ -421,7 +427,8 @@ pub struct Status {
     pub steps: Vec<StepStatus>,
     pub health: BTreeMap<String, String>,
     pub last_action: Option<String>,
-    pub caffeine: Option<CaffeineStatus>,
+    #[serde(alias = "caffeine")]
+    pub pause: Option<PauseStatus>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Response {
@@ -571,11 +578,12 @@ mod idle_hint_tests {
 }
 
 #[cfg(test)]
-mod caffeine_tests {
+mod pause_tests {
     use super::*;
+
     #[test]
     fn replaces_deadline_expires_and_rejects_invalid_updates() {
-        let mut c = Caffeine::default();
+        let mut c = IdlePause::default();
         c.set(10, Some(20)).unwrap();
         assert_eq!(c.status(15).unwrap().remaining_seconds, Some(15));
         c.set(15, Some(40)).unwrap();

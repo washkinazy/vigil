@@ -33,6 +33,7 @@ cargo test --workspace --release --locked --offline
 %install
 install -Dm755 target/release/vigild %{buildroot}%{_bindir}/vigild
 install -Dm755 target/release/vigilctl %{buildroot}%{_bindir}/vigilctl
+install -Dm644 packaging/vigilctl.1 %{buildroot}%{_mandir}/man1/vigilctl.1
 install -Dm644 packaging/vigil.service %{buildroot}%{_userunitdir}/vigil.service
 install -Dm644 packaging/vigil-tray.service %{buildroot}%{_userunitdir}/vigil-tray.service
 sed -i 's|%%h/.local/bin/|%{_bindir}/|g' %{buildroot}%{_userunitdir}/vigil*.service
@@ -51,6 +52,7 @@ sed -i 's|%%h/.local/bin/|%{_bindir}/|g' %{buildroot}%{_userunitdir}/vigil*.serv
 %doc README.md CHANGELOG.md config.example.kdl
 %{_bindir}/vigild
 %{_bindir}/vigilctl
+%{_mandir}/man1/vigilctl.1*
 %{_userunitdir}/vigil.service
 %{_userunitdir}/vigil-tray.service
 
