@@ -2,6 +2,9 @@ name: Release Vigil
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,26 +15,26 @@ jobs:
   classify:
     runs-on: ubuntu-latest
     outputs:
-      markdown: ${{ steps.diff.outputs.markdown }}
+      docs_only: ${{ steps.diff.outputs.docs_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check for Markdown-only push
+      - name: Check for documentation-only push
         id: diff
         env:
           BASE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: |
-          markdown=false
+          docs_only=false
           if [ -n "$BASE_SHA" ]; then
-            markdown=$(python3 scripts/release-only.py "$BASE_SHA" "$HEAD_SHA" --markdown-only --push)
+            docs_only=$(python3 scripts/release-only.py "$BASE_SHA" "$HEAD_SHA" --docs-only --push)
           fi
-          echo "markdown=$markdown" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
   release:
     needs: classify
-    if: needs.classify.outputs.markdown != 'true'
+    if: needs.classify.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     outputs:
       created: ${{ steps.release.outputs.release_created }}

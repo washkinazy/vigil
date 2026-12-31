@@ -48,8 +48,8 @@ for supported settings.
    guard with CLI merges. Verify the merge, sync local `main`, and check the
    version files.
 
-Markdown-only PRs use the lightweight `CI` merge gate. A Markdown-only push to
-`main` skips Release Please and COPR.
+Documentation-only PRs use the lightweight `CI` merge gate. A documentation-only
+push to `main` skips the release workflow and COPR.
 
 ## Architecture and implementation
 
