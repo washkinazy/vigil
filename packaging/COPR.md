@@ -21,8 +21,8 @@ using `copr-cli buildscm` and `rpkg`. The RPM source URL points to the version
 tag as well.
 
 Both release-triggered and manual submissions require the repository variable
-`COPR_PUBLISH_ENABLED` to be set to `true`. An unset or different value skips
-COPR submission while GitHub release creation continues.
+`COPR_PUBLISH_ENABLED` set to `true`. Leave it unset to skip COPR submission
+while GitHub release creation continues.
 
 ## One-time setup
 
