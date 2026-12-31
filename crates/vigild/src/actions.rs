@@ -1,3 +1,4 @@
+use rustix::process::{Pid, Signal, kill_process_group};
 use std::{ffi::OsStr, process::Stdio, time::Duration};
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt},
@@ -37,28 +38,58 @@ async fn read_diagnostics(mut stream: impl AsyncRead + Unpin) -> Result<Vec<u8>,
     Ok(bytes)
 }
 
-async fn command(
-    argv: &[impl AsRef<OsStr>],
-    seconds: u64,
-    capture_stdout: bool,
-) -> Result<Vec<u8>, String> {
+enum Mode {
+    Capture,
+    Action,
+    Step,
+}
+
+struct KillGroup(Option<Pid>);
+
+impl Drop for KillGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let _ = kill_process_group(pid, Signal::KILL);
+        }
+    }
+}
+
+async fn command(argv: &[impl AsRef<OsStr>], seconds: u64, mode: Mode) -> Result<Vec<u8>, String> {
     let (exe, args) = argv.split_first().ok_or("empty command")?;
     let exe = exe.as_ref();
     let name = exe.to_string_lossy();
-    let stdout = if capture_stdout {
+    let stdout = if matches!(mode, Mode::Capture) {
         Stdio::piped()
     } else {
         Stdio::null()
     };
     let (status, stdout, stderr) = timeout(Duration::from_secs(seconds), async {
-        let mut child = Command::new(exe)
+        let mut command = Command::new(exe);
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+            .kill_on_drop(true);
+        if matches!(mode, Mode::Step) {
+            command.process_group(0);
+        }
+        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        if matches!(mode, Mode::Step) {
+            let pid = child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(Pid::from_raw)
+                .ok_or("step process group unavailable")?;
+            let mut group = KillGroup(Some(pid));
+            // Keep the leader unreaped while the diagnostics pipe is open so
+            // the process-group ID cannot be reused while the guard is armed.
+            let stderr = child.stderr.take().ok_or("stderr unavailable")?;
+            let stderr = read_diagnostics(stderr).await?;
+            let status = child.wait().await.map_err(|e| e.to_string())?;
+            group.0 = None;
+            return Ok((status, Vec::new(), stderr));
+        }
         let stdout = child.stdout.take();
         let stderr = child.stderr.take().ok_or("stderr unavailable")?;
         tokio::try_join!(
@@ -88,11 +119,15 @@ async fn command(
 }
 
 pub async fn execute(argv: &[impl AsRef<OsStr>], seconds: u64) -> Result<(), String> {
-    command(argv, seconds, false).await.map(|_| ())
+    command(argv, seconds, Mode::Action).await.map(|_| ())
+}
+
+pub async fn execute_step(argv: &[impl AsRef<OsStr>], seconds: u64) -> Result<(), String> {
+    command(argv, seconds, Mode::Step).await.map(|_| ())
 }
 
 async fn run(args: &[&str], seconds: u64) -> Result<String, String> {
-    String::from_utf8(command(args, seconds, true).await?).map_err(|e| e.to_string())
+    String::from_utf8(command(args, seconds, Mode::Capture).await?).map_err(|e| e.to_string())
 }
 
 pub async fn lock(c: &Commands, limit: u64) -> Result<(), String> {
@@ -150,6 +185,7 @@ pub async fn lock(c: &Commands, limit: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, os::unix::fs::DirBuilderExt};
 
     #[tokio::test]
     async fn custom_locker_reports_success_failure_and_timeout() {
@@ -195,5 +231,56 @@ mod tests {
                 .unwrap_err()
                 .contains("timed out")
         );
+    }
+
+    #[tokio::test]
+    async fn aborting_step_kills_its_foreground_process_group() {
+        let dir = std::env::temp_dir().join(format!("vigil-step-group-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let worker = tokio::spawn({
+            let dir = dir.clone();
+            async move {
+                let script = r#"
+                    (
+                        printf ready > "$1/ready"
+                        attempts=0
+                        until [ -f "$1/release" ]; do
+                            attempts=$((attempts + 1))
+                            [ "$attempts" -lt 100 ] || exit 1
+                            sleep 0.02
+                        done
+                        printf late > "$1/late"
+                    ) &
+                    wait
+                "#;
+                execute_step(
+                    &[
+                        OsStr::new("sh"),
+                        OsStr::new("-c"),
+                        OsStr::new(script),
+                        OsStr::new("fixture"),
+                        dir.as_os_str(),
+                    ],
+                    5,
+                )
+                .await
+            }
+        });
+        let started = timeout(Duration::from_secs(3), async {
+            while !dir.join("ready").exists() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        worker.abort();
+        let cancelled = worker.await.unwrap_err().is_cancelled();
+        // A surviving descendant can now continue and leave evidence behind.
+        fs::write(dir.join("release"), b"").unwrap();
+        sleep(Duration::from_millis(200)).await;
+        let late = dir.join("late").exists();
+        fs::remove_dir_all(dir).unwrap();
+        started.unwrap();
+        assert!(cancelled);
+        assert!(!late);
     }
 }

@@ -267,6 +267,7 @@ mod tests {
             idle_seconds: 0,
             inhibitors: vec![],
             timers: vec![],
+            steps: vec![],
             health: Default::default(),
             last_action: None,
             caffeine: None,
