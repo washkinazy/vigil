@@ -32,6 +32,11 @@ activity {
     audio-scope "screen-off" "lock" "suspend"
     recording-scope "screen-off" "lock" "suspend"
     media-scope "screen-off" "lock" "suspend"
+
+    // Optional per-app playback scope. Each string is an alias for the same rule.
+    // app "spotify" "com.spotify.Client" {
+    //     inhibit "suspend"
+    // }
 }
 
 // Optional timeout overrides. Omitted actions inherit the base policy.

@@ -60,6 +60,7 @@ pub struct ActivityConfig {
     pub audio_scope: Vec<Action>,
     pub recording_scope: Vec<Action>,
     pub media_scope: Vec<Action>,
+    app_rules: BTreeMap<String, Vec<Action>>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fullscreen {
@@ -96,7 +97,22 @@ impl Default for ActivityConfig {
             audio_scope: ACTIONS.to_vec(),
             recording_scope: ACTIONS.to_vec(),
             media_scope: ACTIONS.to_vec(),
+            app_rules: BTreeMap::new(),
         }
+    }
+}
+impl ActivityConfig {
+    pub fn app_scope(&self, selector: &str) -> Option<&[Action]> {
+        if self.app_rules.is_empty() {
+            return None;
+        }
+        self.app_rules
+            .get(&selector.to_ascii_lowercase())
+            .map(Vec::as_slice)
+    }
+
+    pub fn app_scopes(&self) -> impl Iterator<Item = &[Action]> {
+        self.app_rules.values().map(Vec::as_slice)
     }
 }
 impl Default for Commands {
