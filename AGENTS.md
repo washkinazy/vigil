@@ -3,8 +3,8 @@
 Vigil is a Rust session idle manager for Linux Wayland desktops. Target Fedora
 and Niri first. The intended scope includes idle timers, activity-based and manual
 inhibition, locking, display power, sleep/resume coordination, and status output.
-Read [README.md](README.md) before changing behavior. Check [TODO.md](TODO.md)
-for proposals and `config.example.kdl` for supported settings.
+Read [README.md](README.md) before changing behavior. Check `config.example.kdl`
+for supported settings.
 
 - Keep service code here, system installation in the Fedora setup repository,
   and user preferences/session startup in chezmoi.
@@ -110,7 +110,8 @@ cargo doc --workspace --no-deps --locked --offline
 Report missing tools, unavailable dependencies, and environment-blocked checks.
 Do not change dependencies merely to make an offline check succeed.
 Run `cargo audit --deny unsound --deny yanked` after updating dependencies.
-The required GitHub `CI` check includes the RustSec audit of `Cargo.lock`.
+For changes outside Markdown, the required GitHub `CI` check includes the
+RustSec audit of `Cargo.lock`.
 
 - Use injected clocks and fake adapters for policy and action tests.
 - Cover overlapping inhibitors, expiration, activity resumption, stale events,

@@ -27,7 +27,7 @@ activity {
     audio #true
     recording #true
     media #true
-    // Set to "geometry" to approximate fullscreen from visible window sizes.
+    // "geometry" uses Niri's fullscreen flag when available and falls back to window geometry.
     fullscreen "disabled"
     audio-scope "screen-off" "lock" "suspend"
     recording-scope "screen-off" "lock" "suspend"
