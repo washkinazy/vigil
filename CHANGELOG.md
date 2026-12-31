@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.2](https://github.com/washkinazy/vigil/compare/v0.13.1...v0.13.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* sharpen Vigil tray icons ([#57](https://github.com/washkinazy/vigil/issues/57)) ([f0f6ee0](https://github.com/washkinazy/vigil/commit/f0f6ee0e124f6af766f9b31df5c69978332f9daf))
+
 ## [0.13.1](https://github.com/washkinazy/vigil/compare/v0.13.0...v0.13.1) (2026-12-31)
 
 
