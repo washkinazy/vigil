@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.2](https://github.com/washkinazy/vigil/compare/v0.14.1...v0.14.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* remove the redundant Vigil tray context menu ([#65](https://github.com/washkinazy/vigil/issues/65)) ([a767fbf](https://github.com/washkinazy/vigil/commit/a767fbf1f9010919bec21b1519f08eee0355c9a6))
+
 ## [0.14.1](https://github.com/washkinazy/vigil/compare/v0.14.0...v0.14.1) (2026-12-31)
 
 
