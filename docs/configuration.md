@@ -234,6 +234,6 @@ user service cannot find it on its `PATH`. [DDC display selection](https://www.d
 
 Run `vigilctl pause 30m` for a presentation or a timed session. Run
 `vigilctl automatic` or left-click the tray icon to end the pause early.
-Right-click the tray icon to see the remaining time, the current mode, and
-any actions paused by activity. When a pause ends, normal activity inhibitors
-and idle countdowns apply.
+Hover over the tray icon to see the current mode and remaining time.
+Use `vigilctl status` for the list of active inhibitors. When a pause ends,
+normal activity inhibitors and idle countdowns apply.

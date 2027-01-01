@@ -1,5 +1,5 @@
 //! StatusNotifierItem client. The daemon owns every timer and policy decision.
-use ksni::{TrayMethods, menu::StandardItem};
+use ksni::TrayMethods;
 use std::{path::PathBuf, time::Duration};
 use tokio::sync::mpsc;
 use vigil_core::{ACTIONS, Action, Request, Status, markup};
@@ -21,7 +21,7 @@ fn heading(s: &Status) -> String {
         if s.dry_run { " (dry-run)" } else { "" }
     )
 }
-fn inhibition_details(s: &Status) -> Vec<String> {
+fn tooltip_details(s: &Status) -> String {
     let mut lines = Vec::new();
     for inhibitor in &s.inhibitors {
         if inhibitor.id == "manual-pause" || inhibitor.scope.is_empty() {
@@ -49,10 +49,6 @@ fn inhibition_details(s: &Status) -> Vec<String> {
             lines.push(reason);
         }
     }
-    lines
-}
-fn tooltip_details(s: &Status) -> String {
-    let mut lines = inhibition_details(s);
     lines.extend(
         s.health
             .iter()
@@ -107,25 +103,6 @@ impl ksni::Tray for Indicator {
             }),
             ..Default::default()
         }
-    }
-    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        let details = self
-            .status
-            .as_ref()
-            .map(inhibition_details)
-            .unwrap_or_default();
-        std::iter::once(self.label())
-            .chain(details)
-            .map(|label| {
-                StandardItem {
-                    // DBusMenu reserves underscores for keyboard mnemonics.
-                    label: label.replace('_', "__"),
-                    enabled: false,
-                    ..Default::default()
-                }
-                .into()
-            })
-            .collect()
     }
 }
 
@@ -283,48 +260,29 @@ mod tests {
     }
 
     #[test]
-    fn menu_only_contains_read_only_status_rows() {
+    fn tooltip_reports_scoped_inhibition_and_timed_pause() {
         let (mut tray, mut received) = indicator();
-        let menu_labels = |tray: &mut Indicator| {
-            tray.menu()
-                .into_iter()
-                .map(|item| {
-                    let ksni::MenuItem::Standard(item) = item else {
-                        panic!("expected a status row");
-                    };
-                    assert!(!item.enabled);
-                    (item.activate)(tray, None);
-                    item.label
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(menu_labels(&mut tray), ["Vigil — Automatic"]);
-
         let status = tray.status.as_mut().unwrap();
         status.inhibitors.push(vigil_core::Inhibitor {
             id: "media:spotify".into(),
             reason: "Spotify".into(),
             scope: vec![Action::Suspend],
         });
-        assert_eq!(
-            menu_labels(&mut tray),
-            ["Vigil — Automatic", "Suspend inhibited — Spotify"]
-        );
+        assert_eq!(tray.tool_tip().title, "Vigil — Automatic");
+        assert_eq!(tray.tool_tip().description, "Suspend inhibited — Spotify");
 
         tray.status.as_mut().unwrap().pause = Some(vigil_core::PauseStatus {
             remaining_seconds: Some(61),
         });
         assert_eq!(
-            menu_labels(&mut tray),
-            [
-                "Vigil — Paused manually (2 min remaining)",
-                "Suspend inhibited — Spotify"
-            ]
+            tray.tool_tip().title,
+            "Vigil — Paused manually (2 min remaining)"
         );
+        assert_eq!(tray.tool_tip().description, "Suspend inhibited — Spotify");
         tray.scroll(120, ksni::Orientation::Vertical, None);
         tray.scroll(-120, ksni::Orientation::Vertical, None);
         tray.status = None;
-        assert_eq!(menu_labels(&mut tray), ["Vigil — Unavailable"]);
+        assert_eq!(tray.tool_tip().title, "Vigil — Unavailable");
         assert!(received.try_recv().is_err());
     }
 

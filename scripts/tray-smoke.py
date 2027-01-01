@@ -45,42 +45,45 @@ with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
         name = wait_for(lambda: next(line.split()[0] for line in names().splitlines() if line.startswith("org.kde.StatusNotifierItem-")))
         def title():
             return bus("get-property", name, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Title")["data"]
-        def layout():
-            return bus("call", name, "/MenuBar", "com.canonical.dbusmenu", "GetLayout", "iias", "0", "-1", "0")["data"][1]
-        def check_menu(heading):
-            def status_rows():
-                rows = [child["data"] for child in layout()[2]]
-                return rows if rows and rows[0][1]["label"]["data"] == heading else None
+        def check_tooltip(heading):
+            def tooltip_title():
+                return bus("get-property", name, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "ToolTip")["data"][2]
 
-            rows = wait_for(status_rows)
-            for _, properties, children in rows:
-                assert properties["enabled"]["data"] is False
-                assert "toggle-type" not in properties
-                assert not children, "menu must stay flat"
+            wait_for(lambda: tooltip_title() == heading)
 
         def activate():
             bus("call", name, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Activate", "ii", "0", "0")
 
         automatic = "Vigil — Automatic (dry-run)"
-        disabled = "Vigil — Paused manually (dry-run)"
+        paused = "Vigil — Paused manually (dry-run)"
         assert bus("get-property", name, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "ItemIsMenu")["data"] is False
         wait_for(lambda: title() == automatic)
-        check_menu(automatic)
+        check_tooltip(automatic)
+        menu_path = bus("get-property", name, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Menu")["data"]
+        layout = bus("call", name, menu_path, "com.canonical.dbusmenu", "GetLayout", "iias", "0", "-1", "0")["data"][1]
+        assert not layout[2], "Vigil should export no context menu entries"
+        right_click = subprocess.run(
+            ["busctl", "--user", "call", name, "/StatusNotifierItem",
+             "org.kde.StatusNotifierItem", "ContextMenu", "ii", "0", "0"],
+            capture_output=True, check=False,
+        )
+        assert right_click.returncode != 0
+        assert title() == automatic and status()["pause"] is None
 
         activate()
-        wait_for(lambda: title() == disabled)
+        wait_for(lambda: title() == paused)
         assert status()["pause"]["remaining_seconds"] is None
-        check_menu(disabled)
+        check_tooltip(paused)
 
         activate()
         wait_for(lambda: title() == automatic)
         assert status()["pause"] is None
-        check_menu(automatic)
+        check_tooltip(automatic)
 
         subprocess.check_call(ctl + ["pause", "1h"])
         timed = "Vigil — Paused manually (60 min remaining) (dry-run)"
         wait_for(lambda: title() == timed)
-        check_menu(timed)
+        check_tooltip(timed)
 
         activate()
         wait_for(lambda: title() == automatic)
@@ -88,7 +91,7 @@ with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
         daemon.terminate()
         daemon.wait(timeout=5)
         wait_for(lambda: "Unavailable" in title())
-        check_menu("Vigil — Unavailable")
+        check_tooltip("Vigil — Unavailable")
         daemon = subprocess.Popen(args)
         wait_for(lambda: "Unavailable" not in title())
         assert status()["pause"] is None
@@ -105,4 +108,4 @@ with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
         if daemon.poll() is None:
             daemon.terminate()
             daemon.wait(timeout=5)
-print("Tray integration passed: activation, read-only menu, shared pause state, disconnect/reconnect, executable replacement.")
+print("Tray integration passed: activation, hover status, no context menu, shared pause state, disconnect/reconnect, executable replacement.")
