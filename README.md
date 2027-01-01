@@ -1,135 +1,122 @@
 # Vigil
 
-An idle manager for Wayland sessions. Vigil handles
-screen blanking, locking, and suspend, and pauses automatic actions for
-application activity or on request.
+Vigil is a Wayland idle manager that blanks displays, locks the session, and
+suspends, with pauses for application activity or manual control.
 
-Vigil requires systemd/logind and a Wayland compositor that exposes
-`ext-idle-notify` v2.
+## Use Vigil
 
-## Tested compositors
+Check what Vigil is doing, inspect why an action is waiting, or pause automatic
+idle actions.
+
+```sh
+vigilctl status
+vigilctl explain suspend
+vigilctl pause 30m
+vigilctl automatic
+```
+
+A new manual pause replaces the current one. `vigilctl automatic` clears it
+and returns to the usual activity rules. Use `vigilctl toggle` to switch the
+manual pause on or off, and `man vigilctl` for all commands.
+
+For the tray, enable your panel's tray module and run
+`systemctl --user start vigil-tray.service`.
+Left-click switches between **Automatic** and **Paused manually**. Hover shows
+the mode and any remaining pause time. Panels that display tooltip details
+also show inhibition reasons.
+
+## Requirements and tested compositors
+
+Vigil requires systemd/logind and a Wayland compositor with `ext-idle-notify`
+v2. Default playback and recording detection uses `pw-dump` from Fedora's
+`pipewire-utils` package.
 
 | Compositor tested | Idle tracking | Optional fullscreen inhibition |
 | --- | --- | --- |
 | Niri 26.04 | `ext-idle-notify` v2 | Niri IPC via `NIRI_SOCKET` with `fullscreen "geometry"` |
 
-A Niri dry run verified that the Wayland idle and fullscreen IPC observers
-could connect. Fullscreen inhibition is disabled by default.
+A Niri dry run verified connections to the Wayland idle and Niri fullscreen IPC
+observers. Fullscreen inhibition is disabled by default.
 [Activity settings](docs/configuration.md#activity-and-inhibition)
 
-## Setup
+## Configure and start
 
-The default playback and recording observers use PipeWire's `pw-dump`,
-included in Fedora's `pipewire-utils` package.
+Copy [config.example.kdl](config.example.kdl) to
+`${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl`. Select a locker and set
+commands for monitor power and suspend. The example uses Visor, Niri monitor
+commands, and `systemctl suspend`. [Configuration guide](docs/configuration.md)
 
-Before starting Vigil, configure a locker plus commands for monitor power and
-suspend. The example uses Visor for locking, Niri for monitor power, and
-systemd for suspend. [Complete configuration](docs/configuration.md#start-with-a-complete-config)
-
-### Fedora COPR
-
-Vigil builds for Fedora 45 and Fedora Rawhide. Install it from
-[washkinazy/wayland-utils](https://copr.fedorainfracloud.org/coprs/washkinazy/wayland-utils/).
+Validate the file before starting Vigil. The session must import
+`WAYLAND_DISPLAY` into systemd's user environment. When switching idle
+managers, stop the previous service and any separate audio inhibitor before
+starting Vigil.
+[Niri session setup](https://niri-wm.github.io/niri/Getting-Started.html)
 
 ```sh
-sudo dnf copr enable washkinazy/wayland-utils
-sudo dnf install vigil
+vigild --check-config
+systemctl --user start vigil.service
 ```
 
-Each new release created by Release Please queues a COPR build. To build the
-current code, see [From source](#from-source).
+After editing the config, run `vigild --check-config` and `vigilctl reload`.
+For automatic startup in Niri, add this to your Niri config.
 
-The RPM installs the user services and ships the example configuration under
-`/usr/share/doc/vigil/`. To set up Vigil, create
-`${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl` using
-[config.example.kdl](config.example.kdl), then run `vigild --check-config`.
+```kdl
+spawn-at-startup "systemctl" "--user" "start" "vigil.service"
+```
 
-Upgrade with `sudo dnf upgrade vigil`. If switching from a source install, check
-`systemctl --user cat vigil.service` and `command -v vigild`. Remove the old
-Vigil user unit overrides and binaries if they shadow the RPM, and keep your
-configuration. Run `systemctl --user daemon-reload` after removing overrides.
+## Local development
 
-For an installation with a `config.toml`, put your settings in `config.kdl`
-and run `vigild --check-config` before restarting the service. If an older KDL
-config relied on implicit commands, add them before restarting.
+Install Rust 1.89 or later, Rustfmt, Clippy, and Just. Fetch the
+locked dependencies before running the checks.
 
-### From source
+```sh
+cargo fetch --locked
+just check
+just smoke
+```
 
-Build with Rust (edition 2024) and `just`:
+`just check` checks formatting, runs Clippy and the tests, and builds the
+binaries and Rust docs. `just smoke` starts an isolated dry run against the
+current desktop without executing session actions. If you run `vigild --dry-run`
+directly alongside a running daemon, pass a separate `--socket` path.
+
+## Local installation
+
+Build and install from the checkout.
 
 ```sh
 cargo fetch --locked
 just install
 ```
 
-This installs binaries to `~/.local/bin`, the `vigilctl(1)` manual to
-`~/.local/share/man/man1/`, and user service files to
-`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`. Create and check your
-`config.kdl` before starting Vigil. [Configuration guide](docs/configuration.md)
+This installs the binaries in `~/.local/bin/`, the manual in
+`~/.local/share/man/man1/`, and the user units in
+`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`.
 
-### Start the service
+## Fedora RPM
 
-After upgrading, run `systemctl --user restart vigil.service`; restart the tray
-with `systemctl --user try-restart vigil-tray.service` if it is running.
-
-For a source build, use `just smoke` to test against the current desktop in
-dry-run mode. When you're ready to switch, stop your previous idle manager and
-audio inhibitor, then start Vigil:
+Install Vigil for Fedora 45 or Fedora Rawhide.
+[washkinazy/wayland-utils](https://copr.fedorainfracloud.org/coprs/washkinazy/wayland-utils/)
 
 ```sh
-systemctl --user start vigil.service
+sudo dnf copr enable washkinazy/wayland-utils
+sudo dnf install vigil
 ```
 
-Start Vigil after your Wayland session has imported `WAYLAND_DISPLAY` into
-systemd's user environment. [Niri session setup](https://niri-wm.github.io/niri/Getting-Started.html)
+The RPM installs the binaries, manual, and user units. It ships the example
+config in `/usr/share/doc/vigil/`. Upgrade with `sudo dnf upgrade vigil`. If switching
+from a source install, check `command -v vigild` and
+`systemctl --user cat vigil.service` for local overrides. Remove any that
+shadow the RPM and run `systemctl --user daemon-reload`.
 
-To start Vigil with Niri, add the following:
-
-```kdl
-spawn-at-startup "systemctl" "--user" "start" "vigil.service"
-```
-
-## Use
+After either installation method updates an existing setup, restart the daemon
+and the tray if it is running.
 
 ```sh
-vigilctl status
-vigilctl explain suspend     # show why an action is waiting or inhibited
-vigilctl toggle              # toggle the manual pause
-vigilctl pause 30m           # pause idle actions for 30 minutes
-vigilctl automatic           # clear the manual pause
-vigilctl reload             # apply configuration changes
+systemctl --user restart vigil.service
+systemctl --user try-restart vigil-tray.service
 ```
 
-Vigil keeps one manual pause. A new pause replaces the previous one. Clearing it
-returns to the usual application activity rules. See `man vigilctl` for command
-details.
+[COPR publishing runbook](packaging/COPR.md)
 
-Use `vigilctl status --json` for machine-readable status. The `explain` command
-accepts `display`, `lock`, or `suspend`.
-
-For a tray button, start `vigil-tray.service` alongside `vigil.service` and enable
-your panel's tray module. Left-click to switch between **Automatic** and
-**Paused manually**. Hover to see the current mode. Panels that display
-tooltip details also show inhibition reasons. The tray shows **Unavailable**
-when it cannot get the daemon's status. Use `vigilctl pause 30m` for a timed pause.
-If upgrading from a setup that used `vigilctl waybar` or `vigilctl waybar --watch`,
-remove the custom module from your panel configuration and enable its built-in
-tray module.
-
-## Configuration
-
-See the [configuration guide](docs/configuration.md) for KDL settings, idle
-behavior, and example workflows.
-
-## Development
-
-```sh
-just check   # formatting, Clippy, tests, build, docs
-just smoke   # isolated dry-run against the current desktop; no session actions
-```
-
-Rustfmt and Clippy are required for `just check`. Builds use the committed lockfile
-and cached dependencies. `vigild --dry-run` observes activity without executing
-session actions; use a separate `--socket` when another instance is running.
-
-[MIT license](LICENSE).
+[MIT license](LICENSE)
