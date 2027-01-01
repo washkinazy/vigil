@@ -24,6 +24,34 @@ for supported settings.
 - `packaging/` and `scripts/` contain the user units, RPM spec, installer, and
   integration checks. `.github/workflows/` defines CI, releases, and COPR.
 
+## Documentation patterns
+
+- **Root README.** Explain what the app does, how to install and start it, and
+  what it requires. Put platform and protocol requirements where a new reader
+  will see them. List platforms and versions actually tested, with the scope
+  of that testing and any platform-specific integrations. Link to detailed
+  configuration and command documentation.
+- **Configuration guide.** Start with one descriptively named Markdown file
+  in `docs/`, such as `docs/configuration.md`. Keep the setting reference and
+  common workflows together until there is enough material to justify a split.
+  Explain required settings, optional defaults, and how to validate and apply
+  changes. Include real configuration in fenced code blocks. Reuse portions
+  of the shipped example where that makes a workflow easier to follow, and say
+  where a partial example fits. Label external tools in examples and distinguish
+  required user choices from built-in defaults.
+- **Command reference.** Keep `--help` to the command and option synopsis.
+  Put detailed behavior, arguments, and examples in an installed man page.
+  Update the man page and help together when the CLI changes.
+- **Maintainer runbooks.** Keep a short runbook near the tooling when maintainers
+  need steps to configure, run, or troubleshoot it. Link to workflow files,
+  package settings, and release history for details they already record. Keep
+  publish destinations in the publishing configuration and put user-facing
+  repository URLs in the README's installation instructions.
+- **Review.** Update the relevant docs and shipped examples when behavior,
+  defaults, or supported options change. Check commands and config examples
+  against the current implementation, and validate them with the app's own
+  checker when available.
+
 ## Branch and review workflow
 
 1. Work on a feature branch. Use `codex/` for agent-created branches unless
