@@ -35,8 +35,9 @@ v2. Default playback and recording detection uses `pw-dump` from Fedora's
 | --- | --- | --- |
 | Niri 26.04 | `ext-idle-notify` v2 | Niri IPC via `NIRI_SOCKET` with `fullscreen "geometry"` |
 
-A Niri dry run verified that both observers could connect. Fullscreen inhibition
-is disabled by default. [Activity settings](docs/configuration.md#activity-and-inhibition)
+A Niri dry run verified connections to the Wayland idle and Niri fullscreen IPC
+observers. Fullscreen inhibition is disabled by default.
+[Activity settings](docs/configuration.md#activity-and-inhibition)
 
 ## Configure and start
 
@@ -47,7 +48,8 @@ commands, and `systemctl suspend`. [Configuration guide](docs/configuration.md)
 
 Validate the file before starting Vigil. The session must import
 `WAYLAND_DISPLAY` into systemd's user environment. When switching idle
-managers, stop the previous service before starting Vigil.
+managers, stop the previous service and any separate audio inhibitor before
+starting Vigil.
 [Niri session setup](https://niri-wm.github.io/niri/Getting-Started.html)
 
 ```sh
@@ -75,7 +77,8 @@ just smoke
 
 `just check` checks formatting, runs Clippy and the tests, and builds the
 binaries and Rust docs. `just smoke` starts an isolated dry run against the
-current desktop without executing session actions.
+current desktop without executing session actions. If you run `vigild --dry-run`
+directly alongside a running daemon, pass a separate `--socket` path.
 
 ## Local installation
 
