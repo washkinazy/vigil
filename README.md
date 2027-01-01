@@ -109,9 +109,9 @@ accepts `display`, `lock`, or `suspend`.
 
 For a tray button, start `vigil-tray.service` alongside `vigil.service` and enable
 your panel's tray module. Left-click to switch between **Automatic** and
-**Paused manually**. Right-click to see the current mode and why any
-actions are paused. The tray shows **Unavailable** when it cannot get the
-daemon's status. Use `vigilctl pause 30m` for a timed pause.
+**Paused manually**. Hover to see the current mode. Panels that display
+tooltip details also show inhibition reasons. The tray shows **Unavailable**
+when it cannot get the daemon's status. Use `vigilctl pause 30m` for a timed pause.
 If upgrading from a setup that used `vigilctl waybar` or `vigilctl waybar --watch`,
 remove the custom module from your panel configuration and enable its built-in
 tray module.
