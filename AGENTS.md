@@ -24,6 +24,52 @@ for supported settings.
 - `packaging/` and `scripts/` contain the user units, RPM spec, installer, and
   integration checks. `.github/workflows/` defines CI, releases, and COPR.
 
+## Documentation patterns
+
+### README
+
+- Open with one sentence that describes the app's job and any platform or
+  desktop integration users need to know about. Describe visible behavior,
+  such as following the desktop theme. Keep toolkit internals with developer
+  documentation.
+- Put day-to-day use first. Show how to open or start the app, then explain
+  commands and controls in the order users encounter them. Describe saved
+  settings, configuration paths, and startup behavior when they matter to
+  a user's workflow.
+- Make platform and protocol requirements easy to find. List the platforms
+  and versions actually tested, what was tested, and any platform-specific
+  integrations. Link to detailed configuration and command documentation.
+- Separate local development, local installation, and distro packages where
+  supported. Show the host tools and commands for the development loop and
+  the runtime dependencies for the installed app. For container builds,
+  keep the native build dependency list in the Containerfile or Dockerfile.
+- Show the package repository and install command in the distro package
+  section. Link to the release runbook if there is one. When revising the
+  overview or usage, preserve the existing install and development guidance
+  and update it when its commands or requirements change.
+
+### Supporting documentation
+
+- **Configuration guide.** Start with one descriptively named Markdown file
+  in `docs/`, such as `docs/configuration.md`. Keep the setting reference and
+  common workflows together until there is enough material to justify a split.
+  Explain required settings, optional defaults, and how to validate and apply
+  changes. Include real configuration in fenced code blocks. Reuse portions
+  of the shipped example where that makes a workflow easier to follow, and say
+  where a partial example fits. Label external tools in examples and distinguish
+  required user choices from built-in defaults.
+- **Command reference.** Keep `--help` to the command and option synopsis.
+  Put detailed behavior, arguments, and examples in an installed man page.
+  Update the man page and help together when the CLI changes.
+- **Maintainer runbooks.** Keep a short runbook near the tooling when maintainers
+  need steps to configure, run, or troubleshoot it. Link to workflow files,
+  package settings, and release history for details they already record. Keep
+  publish destinations in the publishing configuration.
+- **Review.** Update the relevant docs and shipped examples when behavior,
+  defaults, or supported options change. Check commands and config examples
+  against the current implementation, and validate them with the app's own
+  checker when available.
+
 ## Branch and review workflow
 
 1. Work on a feature branch. Use `codex/` for agent-created branches unless
