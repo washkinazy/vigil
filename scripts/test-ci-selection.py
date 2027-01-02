@@ -2,8 +2,9 @@
 """Exercise CI routing without running builds or contacting GitHub."""
 
 import importlib.util
-from pathlib import Path
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
@@ -109,6 +110,22 @@ class SelectionTests(unittest.TestCase):
             selection.normalized("Cargo.lock", before.replace("1.0.0", "2.0.0")),
         )
 
+    def test_release_manifest_must_agree_with_the_version(self):
+        checker_spec = importlib.util.spec_from_file_location(
+            "version_checker", Path(__file__).with_name("check-version.py")
+        )
+        checker = importlib.util.module_from_spec(checker_spec)
+        checker_spec.loader.exec_module(checker)
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / ".release-please-manifest.json"
+            manifest.write_text('{".": "0.2.0"}')
+            checker.verify_manifest(manifest, "0.2.0")
+            for contents in ['{".": "0.3.0"}', '{}', '[]']:
+                with self.subTest(contents=contents):
+                    manifest.write_text(contents)
+                    with self.assertRaisesRegex(SystemExit, "manifest version differ"):
+                        checker.verify_manifest(manifest, "0.2.0")
+
 
 class ReleaseMergeTests(unittest.TestCase):
     def test_only_generated_release_identity_is_eligible(self):
@@ -165,8 +182,6 @@ class ReleaseMergeTests(unittest.TestCase):
             **os.environ,
             "CLASSIFY": "success",
             "WORKFLOWS": "success",
-            "AUDIT": "success",
-            "RELEASE": "success",
             "BUILD_REQUIRED": "true",
             "BUILD": "success",
             "DOCS_ONLY": "false",
@@ -182,7 +197,7 @@ class ReleaseMergeTests(unittest.TestCase):
 
         self.assertTrue(passes(env))
         self.assertTrue(passes({**env, "BUILD_REQUIRED": "false", "BUILD": "skipped"}))
-        for key in ["CLASSIFY", "WORKFLOWS", "AUDIT", "RELEASE", "BUILD"]:
+        for key in ["CLASSIFY", "WORKFLOWS", "BUILD"]:
             for value in ["failure", "cancelled", "skipped", ""]:
                 self.assertFalse(passes({**env, key: value}))
         self.assertFalse(passes({**env, "BUILD_REQUIRED": ""}))
@@ -191,14 +206,12 @@ class ReleaseMergeTests(unittest.TestCase):
             "DOCS_ONLY": "true",
             "BUILD_REQUIRED": "false",
             "WORKFLOWS": "skipped",
-            "AUDIT": "skipped",
-            "RELEASE": "skipped",
             "BUILD": "skipped",
         }
         self.assertTrue(passes(docs_only))
         self.assertFalse(passes({**docs_only, "DOCS_ONLY": ""}))
         self.assertFalse(passes({**docs_only, "BUILD_REQUIRED": "true"}))
-        for key in ["WORKFLOWS", "AUDIT", "RELEASE", "BUILD"]:
+        for key in ["WORKFLOWS", "BUILD"]:
             for value in ["failure", "cancelled", "success", ""]:
                 self.assertFalse(passes({**docs_only, key: value}))
 
@@ -211,8 +224,9 @@ class CheckedMergeTests(unittest.TestCase):
         )
         self.merge = importlib.util.module_from_spec(merge_spec)
         merge_spec.loader.exec_module(self.merge)
-        self.repo = {"id": 12, "owner": {"id": 34, "login": "owner"}}
+        self.repo = {"id": 12, "full_name": "owner/repo", "owner": {"id": 34, "login": "owner"}}
         self.pr = {
+            "number": 7,
             "state": "open",
             "draft": False,
             "user": {"id": 34, "login": "owner"},
@@ -313,6 +327,60 @@ class CheckedMergeTests(unittest.TestCase):
                 self.assertIsNone(
                     self.merge.event_head({**event, "workflow_run": {**run, **changes}})
                 )
+
+    def test_failed_ci_notifies_only_for_a_current_run_and_eligible_pr(self):
+        run = {
+            "id": 23,
+            "run_attempt": 1,
+            "name": "Check Vigil",
+            "event": "pull_request",
+            "conclusion": "failure",
+            "head_repository": self.repo,
+            "head_branch": "feature",
+            "head_sha": "checked",
+            "html_url": "https://github.com/owner/repo/actions/runs/23",
+        }
+        event = {"repository": self.repo, "workflow_run": run}
+        with (
+            patch.object(self.merge, "gh_json") as github,
+            patch.object(self.merge, "notify_failure") as notify,
+        ):
+            github.side_effect = [run, [self.pr], {"headRefOid": "checked"}]
+            self.merge.notify(event)
+            notify.assert_called_once_with(self.repo, 7, "checked", "ci", run["html_url"])
+
+            notify.reset_mock()
+            github.side_effect = [{**run, "run_attempt": 2, "conclusion": "success"}]
+            self.merge.notify(event)
+            notify.assert_not_called()
+
+            github.side_effect = [run, [self.pr], {"headRefOid": "new-head"}]
+            self.merge.notify(event)
+            notify.assert_not_called()
+
+            github.reset_mock()
+            self.merge.notify({**event, "workflow_run": {**run, "head_repository": {"id": 99}}})
+            github.assert_not_called()
+
+    def test_failure_comments_mention_the_owner_and_deduplicate_retries(self):
+        url = "https://github.com/owner/repo/actions/runs/24"
+        marker = "<!-- auto-merge-failure:checked:merge -->"
+        with (
+            patch.object(self.merge.subprocess, "check_output", return_value="") as comments,
+            patch.object(self.merge.subprocess, "run") as post,
+        ):
+            self.merge.notify_failure(self.repo, 7, "checked", "merge", url)
+            post.assert_called_once()
+            args = post.call_args.args[0]
+            self.assertIn("repos/owner/repo/issues/7/comments", args)
+            self.assertIn("@owner", args[-1])
+            self.assertIn(url, args[-1])
+            self.assertIn(marker, args[-1])
+
+            post.reset_mock()
+            comments.return_value = marker
+            self.merge.notify_failure(self.repo, 7, "checked", "merge", url)
+            post.assert_not_called()
 
     def test_requires_successful_ci_and_no_pending_or_failed_checks(self):
         view = {"headRefOid": "checked", "statusCheckRollup": [self.ci]}

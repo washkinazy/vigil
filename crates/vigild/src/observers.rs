@@ -675,9 +675,74 @@ mod tests {
             Err(zbus::fdo::Error::Failed("player unavailable".into()))
         }
     }
+    const PLAYER_NAME: &str = "org.mpris.MediaPlayer2.VigilTest";
+    const BROKEN_NAME: &str = "org.mpris.MediaPlayer2.Broken";
+    const PLAYER_PATH: &str = "/org/mpris/MediaPlayer2";
+    const PLAYER_INTERFACE: &str = "org.mpris.MediaPlayer2.Player";
+
+    async fn register_player(address: &str) -> Connection {
+        zbus::connection::Builder::address(address)
+            .name(PLAYER_NAME)
+            .serve_at(
+                PLAYER_PATH,
+                Player {
+                    status: "Playing".into(),
+                },
+            )
+            .build()
+            .await
+            .unwrap()
+    }
+
+    async fn report_playback(service: &Connection, status: &str) {
+        let player = service
+            .object_server()
+            .interface::<_, Player>(PLAYER_PATH)
+            .await
+            .unwrap();
+        player.get_mut().await.status = status.into();
+        player
+            .get()
+            .await
+            .playback_status_changed(player.signal_emitter())
+            .await
+            .unwrap();
+    }
+
+    async fn invalidate(service: &Connection, property: &str) {
+        service
+            .emit_signal(
+                None::<&str>,
+                PLAYER_PATH,
+                "org.freedesktop.DBus.Properties",
+                "PropertiesChanged",
+                &(
+                    PLAYER_INTERFACE,
+                    std::collections::HashMap::<String, zbus::OwnedVariant>::new(),
+                    vec![property],
+                ),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn media_update(rx: &mut mpsc::Receiver<Update>) -> (Vec<Inhibitor>, Option<String>) {
+        let (source, list, error) = timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(source, "mpris");
+        (list, error)
+    }
+
     #[tokio::test]
     #[ignore = "requires dbus-daemon and permission to create a private bus socket"]
     async fn mpris_tracks_play_pause_and_player_removal() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
         let mut daemon = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
@@ -690,24 +755,11 @@ mod tests {
             .await
             .unwrap();
         let address = address.trim();
-        let service = zbus::connection::Builder::address(address)
-            .name("org.mpris.MediaPlayer2.VigilTest")
-            .serve_at(
-                "/org/mpris/MediaPlayer2",
-                Player {
-                    status: "Playing".into(),
-                },
-            )
-            .build()
-            .await
-            .unwrap();
-        let broken_reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let service = register_player(address).await;
+        let broken_reads = Arc::new(AtomicUsize::new(0));
         let broken = zbus::connection::Builder::address(address)
-            .name("org.mpris.MediaPlayer2.Broken")
-            .serve_at(
-                "/org/mpris/MediaPlayer2",
-                BrokenPlayer(broken_reads.clone()),
-            )
+            .name(BROKEN_NAME)
+            .serve_at(PLAYER_PATH, BrokenPlayer(broken_reads.clone()))
             .build()
             .await
             .unwrap();
@@ -720,140 +772,53 @@ mod tests {
             tokio::spawn(
                 async move { mpris_on_bus(&tx, &ActivityConfig::default(), client).await },
             );
-        let (_, list, error) = timeout(Duration::from_secs(3), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
+
+        let (list, error) = media_update(&mut rx).await;
         assert!(error.unwrap().contains("Broken"));
-        let initial_broken_reads = broken_reads.load(std::sync::atomic::Ordering::SeqCst);
+        let initial_broken_reads = broken_reads.load(Ordering::SeqCst);
         assert_eq!(list.len(), 1);
+        assert_eq!(list[0].scope, [Action::Display, Action::Suspend]);
+
+        report_playback(&service, "Paused").await;
+        assert!(media_update(&mut rx).await.0.is_empty());
+        report_playback(&service, "Playing").await;
+        assert_eq!(media_update(&mut rx).await.0.len(), 1);
+
+        // A playback invalidation queries only the affected player.
         let player = service
             .object_server()
-            .interface::<_, Player>("/org/mpris/MediaPlayer2")
+            .interface::<_, Player>(PLAYER_PATH)
             .await
             .unwrap();
         player.get_mut().await.status = "Paused".into();
-        player
-            .get()
-            .await
-            .playback_status_changed(player.signal_emitter())
-            .await
-            .unwrap();
-        let (_, list, _) = timeout(Duration::from_secs(3), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(list.is_empty());
-        player.get_mut().await.status = "Playing".into();
-        player
-            .get()
-            .await
-            .playback_status_changed(player.signal_emitter())
-            .await
-            .unwrap();
-        let (_, list, _) = timeout(Duration::from_secs(3), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(list.len(), 1);
-        // Invalidations refresh only the affected player; unrelated signals do no work.
-        player.get_mut().await.status = "Paused".into();
-        service
-            .emit_signal(
-                None::<&str>,
-                "/org/mpris/MediaPlayer2",
-                "org.freedesktop.DBus.Properties",
-                "PropertiesChanged",
-                &(
-                    "org.mpris.MediaPlayer2.Player",
-                    std::collections::HashMap::<String, zbus::OwnedVariant>::new(),
-                    vec!["PlaybackStatus"],
-                ),
-            )
-            .await
-            .unwrap();
-        let (_, list, _) = timeout(Duration::from_secs(3), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(list.is_empty());
-        assert_eq!(
-            broken_reads.load(std::sync::atomic::Ordering::SeqCst),
-            initial_broken_reads
-        );
-        service
-            .emit_signal(
-                None::<&str>,
-                "/org/mpris/MediaPlayer2",
-                "org.freedesktop.DBus.Properties",
-                "PropertiesChanged",
-                &(
-                    "org.mpris.MediaPlayer2.Player",
-                    std::collections::HashMap::<String, zbus::OwnedVariant>::new(),
-                    vec!["Metadata"],
-                ),
-            )
-            .await
-            .unwrap();
-        assert!(
-            timeout(Duration::from_millis(100), rx.recv())
-                .await
-                .is_err()
-        );
-        service
-            .release_name("org.mpris.MediaPlayer2.VigilTest")
-            .await
-            .unwrap();
-        let (_, list, _) = timeout(Duration::from_secs(3), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(list.is_empty());
-        let replacement = zbus::connection::Builder::address(address)
-            .name("org.mpris.MediaPlayer2.VigilTest")
-            .serve_at(
-                "/org/mpris/MediaPlayer2",
-                Player {
-                    status: "Playing".into(),
-                },
-            )
-            .build()
-            .await
-            .unwrap();
-        let (_, list, _) = timeout(Duration::from_secs(3), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(list.len(), 1);
-        // The old owner's Paused signal must not overwrite the replacement's Playing state.
-        player
-            .get()
-            .await
-            .playback_status_changed(player.signal_emitter())
-            .await
-            .unwrap();
-        assert!(
-            timeout(Duration::from_millis(100), rx.recv())
-                .await
-                .is_err()
-        );
-        replacement
-            .release_name("org.mpris.MediaPlayer2.VigilTest")
-            .await
-            .unwrap();
-        let (_, list, _) = timeout(Duration::from_secs(3), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(list.is_empty());
-        broken
-            .release_name("org.mpris.MediaPlayer2.Broken")
-            .await
-            .unwrap();
-        let (_, list, error) = timeout(Duration::from_secs(3), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        invalidate(&service, "PlaybackStatus").await;
+        assert!(media_update(&mut rx).await.0.is_empty());
+        assert_eq!(broken_reads.load(Ordering::SeqCst), initial_broken_reads);
+
+        // Both property signals arrive in order. The next update must be Playing,
+        // with no extra Paused update from the unrelated Metadata invalidation.
+        invalidate(&service, "Metadata").await;
+        report_playback(&service, "Playing").await;
+        assert_eq!(media_update(&mut rx).await.0.len(), 1);
+        assert_eq!(broken_reads.load(Ordering::SeqCst), initial_broken_reads);
+
+        service.release_name(PLAYER_NAME).await.unwrap();
+        assert!(media_update(&mut rx).await.0.is_empty());
+        let replacement = register_player(address).await;
+        assert_eq!(media_update(&mut rx).await.0.len(), 1);
+
+        // Wait for the bus to process the old connection's signal before sending the
+        // replacement's marker. Next must still be Playing, from the current owner.
+        report_playback(&service, "Paused").await;
+        let bus = zbus::fdo::DBusProxy::new(&service).await.unwrap();
+        bus.get_id().await.unwrap();
+        report_playback(&replacement, "Playing").await;
+        assert_eq!(media_update(&mut rx).await.0.len(), 1);
+
+        replacement.release_name(PLAYER_NAME).await.unwrap();
+        assert!(media_update(&mut rx).await.0.is_empty());
+        broken.release_name(BROKEN_NAME).await.unwrap();
+        let (list, error) = media_update(&mut rx).await;
         assert!(list.is_empty());
         assert!(error.is_none());
         monitor.abort();

@@ -1,6 +1,6 @@
 //! StatusNotifierItem client. The daemon owns every timer and policy decision.
 use ksni::TrayMethods;
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, process::ExitCode, time::Duration};
 use tokio::sync::mpsc;
 use vigil_core::{ACTIONS, Action, Request, Status, markup};
 
@@ -159,7 +159,27 @@ fn icons(disabled: bool, unavailable: bool) -> Vec<ksni::Icon> {
         .collect()
 }
 
-pub async fn run(path: PathBuf) -> Result<(), String> {
+pub async fn run(path: PathBuf) -> Result<ExitCode, String> {
+    // Hold the claim for the lifetime of the tray, including during watcher restarts.
+    let session = zbus::connection::Builder::session()
+        .method_timeout(Duration::from_secs(3))
+        .build()
+        .await
+        .map_err(|error| format!("connect to the session bus: {error}"))?;
+    match session
+        .request_name_with_flags(
+            "io.github.washkinazy.Vigil.Tray",
+            zbus::fdo::RequestNameFlags::DO_NOT_QUEUE,
+        )
+        .await
+    {
+        Ok(_) => {}
+        Err(zbus::Error::NameTaken) => {
+            eprintln!("vigilctl: a Vigil tray is already running in this session");
+            return Ok(ExitCode::from(75));
+        }
+        Err(error) => return Err(format!("claim the Vigil tray: {error}")),
+    }
     let executable = crate::watcher::Executable::current()?;
     let (commands, mut received) = mpsc::channel(8);
     let handle = Indicator {
@@ -210,7 +230,7 @@ pub async fn run(path: PathBuf) -> Result<(), String> {
             .await;
     }
     handle.shutdown().await;
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]

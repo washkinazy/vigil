@@ -503,6 +503,22 @@ mod tests {
     }
 
     #[test]
+    fn mpris_lock_inhibition_requires_an_explicit_scope() {
+        let config = format!("{EXPLICIT_GENERAL}{DISPLAY_COMMANDS}\n{SUSPEND_COMMAND}");
+        let default = Config::parse(&config).unwrap().activity;
+        assert!(default.media);
+        assert_eq!(default.media_scope, [Action::Display, Action::Suspend]);
+        assert_eq!(default.audio_scope, crate::ACTIONS);
+        assert_eq!(default.recording_scope, crate::ACTIONS);
+
+        let enabled = Config::parse(&format!(
+            "{config}\nactivity {{ media-scope \"screen-off\" \"lock\" \"suspend\"; }}"
+        ))
+        .unwrap();
+        assert_eq!(enabled.activity.media_scope, crate::ACTIONS);
+    }
+
+    #[test]
     fn app_selectors_match_exactly_and_fold_ascii_case() {
         let activity_source = r#"
             activity {

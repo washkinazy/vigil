@@ -12,26 +12,28 @@ Use quoted whole numbers for durations, such as `"30s"`, `"5m"`, or `"1h"`.
 ### Check and reload your configuration
 
 Use `vigild --check-config` to validate the standard file or add
-`--config /path/to/config.kdl` to check a draft. Wait for in-flight actions
-and step cleanup to finish and wake blanked displays before running
-`vigilctl reload`. A missing or invalid file leaves the current configuration in use.
-A successful reload resets idle timers and preserves the manual pause.
+`--config /path/to/config.kdl` to check a draft. Configurations must be regular
+files no larger than 1 MiB. Wait for in-flight actions and step cleanup to
+finish and wake blanked displays before running `vigilctl reload`. Vigil keeps
+using the current configuration while reading the new file and applies it
+only if it is valid and the session is ready. A successful reload resets idle
+timers and preserves the manual pause.
 
 Use `vigilctl status` to check timers, step state, and backend warnings.
 
 ### Start with a complete config
 
-This configuration calls Visor to lock, uses Niri commands for monitor power,
-and asks systemd to suspend. Use the absolute path to Visor if the systemd user
-service's `PATH` does not include your installation directory.
+This configuration calls Waytumbler to lock, uses Niri commands for monitor
+power, and asks systemd to suspend. Use the absolute path to `waytumbler` if the
+systemd user service's `PATH` does not include your installation directory.
 
 ```kdl
 general {
-    command "visor-lock" "visor" "lock"
+    command "waytumbler-lock" "waytumbler" "lock"
     command "monitors-off" "niri" "msg" "action" "power-off-monitors"
     command "monitors-on" "niri" "msg" "action" "power-on-monitors"
     command "sleep" "systemctl" "suspend"
-    locker "visor-lock"
+    locker "waytumbler-lock"
 }
 
 screen-off at="15m" {
@@ -69,11 +71,12 @@ unlocking. Vigil calls the same locker for the idle lock timer, for
 `vigilctl lock`, and before initiating suspend. If it cannot confirm the
 lock, it cancels its own suspend request.
 
-Select a command with `locker`, as in the [Visor example](#start-with-a-complete-config).
-The command must return success only after confirming the lock and handle
-repeated or concurrent requests. `loginctl lock-session` returns before the
-locker confirms readiness. Once you have applied your configuration, test it
-with `vigilctl lock` before relying on idle suspend.
+Select a command with `locker`, as in the [Waytumbler example](#start-with-a-complete-config).
+The command must handle repeated or concurrent requests and return success only
+after confirming the lock. `waytumbler lock` waits for compositor confirmation.
+`vigild --check-config` validates the file. After applying your configuration,
+run `vigilctl lock` when you're ready to lock the session and verify that the
+installed locker confirms the lock before relying on idle suspend.
 
 ### Shared commands and session settings
 
@@ -96,9 +99,15 @@ in `run` and `resume`.
 | `audio` | `#true` | Observe PipeWire playback |
 | `recording` | `#true` | Observe PipeWire recording |
 | `media` | `#true` | Observe players reporting `Playing` over MPRIS |
-| `audio-scope`, `recording-scope`, `media-scope` | All three actions | Pick any combination of `"screen-off"`, `"lock"`, and `"suspend"` for the corresponding observer |
+| `audio-scope` and `recording-scope` | All three actions | Set which automatic actions PipeWire playback and recording can delay |
+| `media-scope` | `"screen-off" "suspend"` | Set which automatic actions MPRIS playback can delay |
 | `fullscreen` | `"disabled"` | `"geometry"` enables fullscreen inhibition through Niri IPC using its fullscreen flag with a geometry fallback |
 | `poll` | `"2s"` | Interval for reconciling logind idle inhibitors and, when enabled, Niri output geometry |
+
+To let MPRIS playback delay automatic locking, add `"lock"` explicitly under
+`activity`, for example `media-scope "screen-off" "lock" "suspend"`. Changing
+`media-scope` leaves the PipeWire scopes in place. An `app` rule can opt in
+an individual player and applies to both playback observers when it matches.
 
 This example lets the screen blank and lock during playback while keeping
 the display on during microphone recording. It applies the same playback
@@ -132,7 +141,7 @@ a different compositor.
 
 Inhibitors are independent. Each action stays blocked until its last
 applicable inhibitor clears, then starts a fresh idle countdown. A manual
-manual pause and compositor or logind idle inhibitors cover all actions.
+pause and compositor or logind idle inhibitors cover all actions.
 
 ### Power overrides
 
