@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/washkinazy/vigil/compare/v0.14.3...v0.15.0) (2027-01-02)
+
+
+### Features
+
+* select display power commands for the current compositor ([#72](https://github.com/washkinazy/vigil/issues/72)) ([d41bf5f](https://github.com/washkinazy/vigil/commit/d41bf5f162410cf95147ab8d2c499bdc53e0a149))
+
 ## [0.14.3](https://github.com/washkinazy/vigil/compare/v0.14.2...v0.14.3) (2027-01-02)
 
 
