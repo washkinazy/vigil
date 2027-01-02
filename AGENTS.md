@@ -157,9 +157,8 @@ cargo doc --workspace --no-deps --locked --offline
 
 Report missing tools, unavailable dependencies, and environment-blocked checks.
 Do not change dependencies merely to make an offline check succeed.
-Run `cargo audit --deny unsound --deny yanked` after updating dependencies.
-For changes outside Markdown, the required GitHub `CI` check includes the
-RustSec audit of `Cargo.lock`.
+Dependabot handles dependency advisory updates. The required GitHub `CI`
+check varies with the files changed.
 
 - Use injected clocks and fake adapters for policy and action tests.
 - Cover overlapping inhibitors, expiration, activity resumption, stale events,

@@ -9,5 +9,7 @@ ConditionEnvironment=WAYLAND_DISPLAY
 Type=exec
 ExecStart=%h/.local/bin/vigilctl tray
 Restart=always
+# A manually launched tray can already own the session bus name.
+RestartPreventExitStatus=75
 RestartSec=3
 Slice=session.slice

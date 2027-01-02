@@ -24,6 +24,7 @@ For the tray, enable your panel's tray module and run
 Left-click switches between **Automatic** and **Paused manually**. Hover shows
 the mode and any remaining pause time. Panels that display tooltip details
 also show inhibition reasons.
+One tray indicator runs per desktop session.
 
 ## Requirements and tested compositors
 
@@ -43,7 +44,7 @@ observers. Fullscreen inhibition is disabled by default.
 
 Copy [config.example.kdl](config.example.kdl) to
 `${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl`. Select a locker and set
-commands for monitor power and suspend. The example uses Visor, Niri monitor
+commands for monitor power and suspend. The example uses Waytumbler, Niri monitor
 commands, and `systemctl suspend`. [Configuration guide](docs/configuration.md)
 
 Validate the file before starting Vigil. The session must import

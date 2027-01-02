@@ -112,7 +112,7 @@ impl Default for ActivityConfig {
             fullscreen: Fullscreen::Disabled,
             audio_scope: ACTIONS.to_vec(),
             recording_scope: ACTIONS.to_vec(),
-            media_scope: ACTIONS.to_vec(),
+            media_scope: vec![Action::Display, Action::Suspend],
             app_rules: BTreeMap::new(),
         }
     }

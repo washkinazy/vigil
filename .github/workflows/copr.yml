@@ -21,6 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:45
     timeout-minutes: 15
@@ -31,28 +32,38 @@ jobs:
         shell: bash
         run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - name: Install build submission tools
-        run: dnf install -y git copr-cli rpm-build systemd-rpm-macros
+        run: dnf install -y git copr-cli python3 rpm-build systemd-rpm-macros
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Verify tag and package versions agree
+      - name: Verify release source and metadata
+        id: source
         env:
           RELEASE_TAG: ${{ inputs.tag }}
-        run: python3 scripts/check-version.py --tag "$RELEASE_TAG"
+        run: |
+          commit=$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)
+          if ! git -c safe.directory="$GITHUB_WORKSPACE" merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "The release tag must refer to a commit on main." >&2
+            exit 1
+          fi
+          python3 scripts/check-version.py --tag "$RELEASE_TAG"
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
       - name: Submit tagged sources to COPR
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
           COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
         shell: bash
         run: |
           set -euo pipefail
           test -n "$COPR_CONFIG"
+          [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
           umask 077
           config=$(mktemp)
           trap 'rm -f "$config"' EXIT
           printf '%s\n' "$COPR_CONFIG" > "$config"
           copr-cli --config "$config" buildscm washkinazy/wayland-utils \
             --clone-url https://github.com/washkinazy/vigil.git \
-            --type git --commit "$RELEASE_TAG" \
+            --type git --commit "$RELEASE_COMMIT" \
             --subdir packaging --spec vigil.spec --method rpkg --enable-net on --nowait

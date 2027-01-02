@@ -61,6 +61,9 @@ def main():
                 f"PR #{pr['number']} includes non-release changes; leaving merge manual"
             )
             continue
+        if output := os.environ.get("GITHUB_OUTPUT"):
+            with Path(output).open("a") as stream:
+                stream.write(f"number={pr['number']}\nhead={head}\n")
         subprocess.run(
             [
                 "gh",

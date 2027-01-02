@@ -43,6 +43,12 @@ with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
     try:
         tray = subprocess.Popen([str(tray_executable), *ctl[1:], "tray"])
         name = wait_for(lambda: next(line.split()[0] for line in names().splitlines() if line.startswith("org.kde.StatusNotifierItem-")))
+        duplicate = subprocess.run(
+            ctl + ["tray"], capture_output=True, text=True, timeout=5,
+        )
+        assert duplicate.returncode == 75 and "already running" in duplicate.stderr
+        assert [line.split()[0] for line in names().splitlines()
+                if line.startswith("org.kde.StatusNotifierItem-")] == [name]
         def title():
             return bus("get-property", name, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Title")["data"]
         def check_tooltip(heading):
@@ -101,6 +107,11 @@ with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
         shutil.copy2(ctl[0], replacement)
         os.replace(replacement, tray_executable)
         assert tray.wait(timeout=10) == 0
+        tray = subprocess.Popen([str(tray_executable), *ctl[1:], "tray"])
+        wait_for(lambda: any(
+            line.startswith(f"org.kde.StatusNotifierItem-{tray.pid}-")
+            for line in names().splitlines()
+        ))
     finally:
         if tray is not None and tray.poll() is None:
             tray.terminate()
@@ -108,4 +119,4 @@ with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
         if daemon.poll() is None:
             daemon.terminate()
             daemon.wait(timeout=5)
-print("Tray integration passed: activation, hover status, no context menu, shared pause state, disconnect/reconnect, executable replacement.")
+print("Tray integration passed: activation, hover status, no context menu, shared pause state, disconnect/reconnect, exclusive session ownership, executable replacement.")

@@ -91,7 +91,6 @@ def requires_build(base, head, release_pr=False):
         "scripts/auto-merge-owner.py",  # Previous path, to classify the rename.
         "scripts/auto-merge-checked.py",
         "scripts/check-version.py",
-        "scripts/test-release.cjs",
         "release-please-config.json",
         ".release-please-manifest.json",
     }

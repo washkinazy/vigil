@@ -1,7 +1,7 @@
 mod brightness;
 mod tray;
 mod watcher;
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, process::ExitCode, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -47,13 +47,16 @@ fn terminal_label(text: &str) -> String {
 }
 
 #[tokio::main]
-async fn main() {
-    if let Err(e) = start().await {
-        eprintln!("vigilctl: {}", terminal_label(&e));
-        std::process::exit(1);
+async fn main() -> ExitCode {
+    match start().await {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("vigilctl: {}", terminal_label(&error));
+            ExitCode::FAILURE
+        }
     }
 }
-async fn start() -> Result<(), String> {
+async fn start() -> Result<ExitCode, String> {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
     let mut socket = None;
     if args.first().is_some_and(|s| s == "--socket") {
@@ -84,18 +87,19 @@ brightness restore backlight|ddc DEVICE
 
 See man vigilctl for details."
         );
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     if args == ["--version"] {
         println!("vigilctl {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     let cmd = args
         .first()
         .map(String::as_str)
         .ok_or("a command is required; see --help")?;
     if cmd == "brightness" {
-        return brightness::run(&args[1..]).await;
+        brightness::run(&args[1..]).await?;
+        return Ok(ExitCode::SUCCESS);
     }
     let socket_path = || match socket {
         Some(path) => Ok(path),
@@ -185,7 +189,7 @@ See man vigilctl for details."
     } else {
         println!("{}", terminal_label(&response.message));
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 #[cfg(test)]
 mod tests {

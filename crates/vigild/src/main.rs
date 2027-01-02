@@ -7,7 +7,8 @@ mod sensors;
 mod wayland;
 use std::{
     collections::BTreeMap,
-    io::ErrorKind,
+    fs::File,
+    io::{ErrorKind, Read},
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
     path::PathBuf,
     time::Duration,
@@ -16,12 +17,18 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
     sync::{Semaphore, mpsc, oneshot, watch},
+    task::JoinHandle,
     time::{Instant, timeout},
 };
 use vigil_core::{
     ACTIONS, Action, Config, IdlePause, Inhibitor, Policy, PowerSource, Request, Response, Status,
     StepPolicy, Timeouts, Timer,
 };
+
+const ACTION_COMMAND_TIMEOUT_SECS: u64 = 5;
+// Leave a margin before vigil.service's 10-second TimeoutStopSec.
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(9);
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 pub enum Event {
     IdleHint(Option<bool>),
@@ -54,6 +61,7 @@ struct Runtime {
     pause: IdlePause,
     inhibitors_observed_at: u64,
     pending: Option<Pending>,
+    reload: Option<PendingReload>,
     cycle: u64,
     wake_retry_at: u64,
     wake_requested: bool,
@@ -125,6 +133,10 @@ impl Runtime {
         }
     }
     fn begin(&mut self, work: Work, automatic: bool, reply: Option<oneshot::Sender<Response>>) {
+        // A display command can blank some outputs before it fails or is cancelled.
+        if matches!(work, Work::Action(Action::Display)) {
+            self.blanked = true;
+        }
         let commands = self.c.commands.clone();
         let step_command = match work {
             Work::RunStep(index) => self.c.steps.get(index).map(|step| step.run.clone()),
@@ -139,15 +151,19 @@ impl Runtime {
                 return Ok(());
             }
             match work {
-                Work::Action(Action::Display) => actions::execute(&commands.display_off, 5).await,
+                Work::Action(Action::Display) => {
+                    actions::execute(&commands.display_off, ACTION_COMMAND_TIMEOUT_SECS).await
+                }
                 Work::Action(Action::Lock) | Work::PrepareSuspend => {
                     actions::lock(&commands, commands.lock_timeout_seconds).await
                 }
                 Work::Action(Action::Suspend) => actions::execute(&commands.suspend, 10).await,
-                Work::Wake => actions::execute(&commands.display_on, 5).await,
+                Work::Wake => {
+                    actions::execute(&commands.display_on, ACTION_COMMAND_TIMEOUT_SECS).await
+                }
                 Work::RunStep(_) | Work::RestoreStep(_) => {
                     let command = step_command.ok_or("missing idle step command")?;
-                    actions::execute_step(&command, 5).await
+                    actions::execute_step(&command, ACTION_COMMAND_TIMEOUT_SECS).await
                 }
             }
         });
@@ -201,6 +217,9 @@ impl Runtime {
             }
             return;
         }
+        if matches!(pending.work, Work::Action(Action::Display)) {
+            self.wake_requested |= pending.cycle != self.cycle;
+        }
         match &result {
             Ok(()) => {
                 if let Some(action) = action {
@@ -209,10 +228,6 @@ impl Runtime {
                         && self.uninhibited_idle_timer(action, now).is_some()
                     {
                         self.policy.complete(action);
-                    }
-                    if action == Action::Display {
-                        self.blanked = true;
-                        self.wake_requested |= pending.cycle != self.cycle;
                     }
                 } else {
                     self.blanked = false;
@@ -295,7 +310,11 @@ struct Pending {
     automatic: bool,
     cycle: u64,
     reply: Option<oneshot::Sender<Response>>,
-    task: tokio::task::JoinHandle<Result<(), String>>,
+    task: JoinHandle<Result<(), String>>,
+}
+struct PendingReload {
+    reply: oneshot::Sender<Response>,
+    result: oneshot::Receiver<Result<Config, String>>,
 }
 
 fn config_path() -> PathBuf {
@@ -308,21 +327,48 @@ fn config_path() -> PathBuf {
         .join("vigil/config.kdl")
 }
 
+#[derive(Clone)]
 struct ConfigFile {
     path: PathBuf,
 }
 
 impl ConfigFile {
     fn load(&self) -> Result<Config, String> {
+        use rustix::fs::{Mode, OFlags, open};
+
         let describe = |error: &dyn std::fmt::Display| format!("{}: {error}", self.path.display());
-        match std::fs::read_to_string(&self.path) {
-            Ok(text) => Config::parse(&text).map_err(|e| describe(&e)),
-            Err(e) if e.kind() == ErrorKind::NotFound => Err(format!(
-                "{}: configuration file not found. Use config.example.kdl to set up your locker, display, and suspend actions.",
-                self.path.display()
-            )),
-            Err(e) => Err(describe(&e)),
+        // Opening a FIFO must not wait for a writer before we can reject it.
+        let file = match open(
+            &self.path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => File::from(fd),
+            Err(rustix::io::Errno::NOENT) => {
+                return Err(format!(
+                    "{}: configuration file not found. Use config.example.kdl to set up your locker, display, and suspend actions.",
+                    self.path.display()
+                ));
+            }
+            Err(error) => return Err(describe(&error)),
+        };
+        let metadata = file.metadata().map_err(|error| describe(&error))?;
+        if !metadata.is_file() {
+            return Err(describe(&"configuration must be a regular file"));
         }
+        let too_large = || describe(&"configuration exceeds 1 MiB");
+        if metadata.len() > MAX_CONFIG_BYTES {
+            return Err(too_large());
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_CONFIG_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| describe(&error))?;
+        if bytes.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(too_large());
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|error| describe(&error))?;
+        Config::parse(text).map_err(|error| describe(&error))
     }
 }
 
@@ -481,7 +527,7 @@ async fn start() -> Result<(), String> {
     let clock = Instant::now();
     let (config_tx, config_rx) = watch::channel((0, c.clone()));
     let (idle_hint_tx, idle_hint_rx) = watch::channel(None);
-    let idle_hint_task = idle_hint::start(tx.clone(), idle_hint_rx, dry);
+    let mut idle_hint_task = idle_hint::start(tx.clone(), idle_hint_rx, dry);
     let mut r = Runtime {
         c: c.clone(),
         config_file,
@@ -505,6 +551,7 @@ async fn start() -> Result<(), String> {
         pause: IdlePause::default(),
         inhibitors_observed_at: 0,
         pending: None,
+        reload: None,
         cycle: 0,
         wake_retry_at: 0,
         wake_requested: false,
@@ -541,6 +588,14 @@ async fn start() -> Result<(), String> {
                     None => std::future::pending().await,
                 }
             } => r.finished(result, clock.elapsed().as_secs()),
+            loaded = async {
+                match &mut r.reload {
+                    Some(reload) => (&mut reload.result).await.unwrap_or_else(|error| {
+                        Err(format!("read configuration: {error}"))
+                    }),
+                    None => std::future::pending().await,
+                }
+            } => r.finish_reload(loaded, clock.elapsed().as_secs()),
             _ = tick.tick() => r.tick(clock.elapsed().as_secs()).await,
         }
     }
@@ -548,38 +603,45 @@ async fn start() -> Result<(), String> {
     if let Some(pending) = r.pending.take() {
         pending.task.abort();
         let _ = pending.task.await;
-        // An interrupted display command may already have switched the outputs off.
-        r.blanked |= matches!(pending.work, Work::Action(Action::Display));
     }
     drop(r.idle_hint_tx);
     let cleanup = async {
-        if r.dry {
-            return;
-        }
-        if r.blanked {
-            let _ = actions::execute(&r.c.commands.display_on, 5).await;
-        }
-        let restore = async {
-            for index in r.steps.owned() {
-                if let Some(step) = r.c.steps.get(index)
-                    && let Some(command) = &step.resume
-                    && let Err(error) = actions::execute_step(command, 5).await
-                {
-                    eprintln!(
-                        "step:{}:resume during shutdown: {}",
-                        step.name.escape_default(),
-                        error.escape_default()
-                    );
-                }
-            }
-        };
-        if timeout(Duration::from_secs(4), restore).await.is_err() {
-            eprintln!("timed out restoring idle steps during shutdown");
+        if !r.dry
+            && timeout(SHUTDOWN_BUDGET, restore_session(&r.c, &r.steps, r.blanked))
+                .await
+                .is_err()
+        {
+            eprintln!("timed out restoring displays and idle steps during shutdown");
         }
     };
-    let _ = tokio::join!(cleanup, idle_hint_task);
+    let (_, idle_hint) = tokio::join!(cleanup, timeout(SHUTDOWN_BUDGET, &mut idle_hint_task));
+    if idle_hint.is_err() {
+        idle_hint_task.abort();
+        eprintln!("timed out clearing the idle hint during shutdown");
+    }
     let _ = std::fs::remove_file(path);
     Ok(())
+}
+
+async fn restore_session(config: &Config, steps: &StepPolicy, blanked: bool) {
+    if blanked
+        && let Err(error) =
+            actions::execute(&config.commands.display_on, ACTION_COMMAND_TIMEOUT_SECS).await
+    {
+        eprintln!("display: wake during shutdown: {}", error.escape_default());
+    }
+    for index in steps.owned() {
+        if let Some(step) = config.steps.get(index)
+            && let Some(command) = &step.resume
+            && let Err(error) = actions::execute_step(command, ACTION_COMMAND_TIMEOUT_SECS).await
+        {
+            eprintln!(
+                "step:{}:resume during shutdown: {}",
+                step.name.escape_default(),
+                error.escape_default()
+            );
+        }
+    }
 }
 
 impl Runtime {
@@ -649,40 +711,87 @@ impl Runtime {
         }
         lines.join("\n")
     }
+    fn reload_allowed(&self) -> Result<(), String> {
+        if self.steps.owned().next().is_some() {
+            return Err("Restore the active idle steps before reloading".into());
+        }
+        if self.pending.is_some() || self.blanked {
+            return Err("Wait for the current action or wake displays before reloading".into());
+        }
+        Ok(())
+    }
+
+    fn begin_reload(&mut self, reply: oneshot::Sender<Response>, now: u64) {
+        if self.reload.is_some() {
+            self.reply(
+                reply,
+                Err("A configuration reload is already in progress".into()),
+                now,
+            );
+            return;
+        }
+        if let Err(error) = self.reload_allowed() {
+            self.reply(reply, Err(error), now);
+            return;
+        }
+        let file = self.config_file.clone();
+        let (loaded, result) = oneshot::channel();
+        // A stalled filesystem read must not delay the event loop or shutdown.
+        match std::thread::Builder::new()
+            .name("vigil-config".into())
+            .spawn(move || {
+                let _ = loaded.send(file.load());
+            }) {
+            Ok(_) => self.reload = Some(PendingReload { reply, result }),
+            Err(error) => self.reply(
+                reply,
+                Err(format!("start configuration reload: {error}")),
+                now,
+            ),
+        }
+    }
+
+    fn finish_reload(&mut self, loaded: Result<Config, String>, now: u64) {
+        let Some(reload) = self.reload.take() else {
+            return;
+        };
+        let outcome = loaded.and_then(|next| {
+            self.reload_allowed()?;
+            self.c = next;
+            self.steps = StepPolicy::new(&self.c.steps, now);
+            self.health.retain(|key, _| !key.starts_with("step:"));
+            if !self.c.has_power_overrides() {
+                self.power_source = PowerSource::Unknown;
+                self.health.remove("power");
+            }
+            self.revision += 1;
+            self.cycle += 1;
+            self.policy.activity(now);
+            self.sensors.clear();
+            self.sensor_health.clear();
+            self.health.insert(
+                "sensors".into(),
+                "Refreshing after configuration reload".into(),
+            );
+            self.config_tx.send_replace((self.revision, self.c.clone()));
+            self.observe_inhibitors(now);
+            Ok("Configuration reloaded; idle timers reset, manual pause preserved".into())
+        });
+        self.reply(reload.reply, outcome, now);
+    }
+
+    fn reply(&self, reply: oneshot::Sender<Response>, result: Result<String, String>, now: u64) {
+        let _ = reply.send(Response {
+            ok: result.is_ok(),
+            message: result.unwrap_or_else(|error| error),
+            status: Some(self.status(now)),
+        });
+    }
+
     async fn control(&mut self, request: Request, now: u64) -> Result<String, String> {
         match request {
             Request::Status => Ok("status".into()),
             Request::Explain { action } => Ok(self.explain(action, now)),
-            Request::Reload => {
-                if self.steps.owned().next().is_some() {
-                    return Err("Restore the active idle steps before reloading".into());
-                }
-                let next = self.config_file.load()?;
-                if self.pending.is_some() || self.blanked {
-                    return Err(
-                        "Wait for the current action or wake displays before reloading".into(),
-                    );
-                }
-                self.c = next;
-                self.steps = StepPolicy::new(&self.c.steps, now);
-                self.health.retain(|key, _| !key.starts_with("step:"));
-                if !self.c.has_power_overrides() {
-                    self.power_source = PowerSource::Unknown;
-                    self.health.remove("power");
-                }
-                self.revision += 1;
-                self.cycle += 1;
-                self.policy.activity(now);
-                self.sensors.clear();
-                self.sensor_health.clear();
-                self.health.insert(
-                    "sensors".into(),
-                    "Refreshing after configuration reload".into(),
-                );
-                self.config_tx.send_replace((self.revision, self.c.clone()));
-                self.observe_inhibitors(now);
-                Ok("Configuration reloaded; idle timers reset, manual pause preserved".into())
-            }
             Request::Pause { seconds } => {
                 self.pause.set(now, seconds)?;
                 self.observe_inhibitors(now);
@@ -703,8 +812,8 @@ impl Runtime {
                 self.observe_inhibitors(now);
                 Ok("Automatic idle handling".into())
             }
-            Request::Lock | Request::Suspend | Request::Wake => {
-                Err("Action must be dispatched through the event loop".into())
+            Request::Lock | Request::Suspend | Request::Wake | Request::Reload => {
+                Err("Request must be dispatched through the event loop".into())
             }
         }
     }
@@ -763,6 +872,10 @@ impl Runtime {
                 let current = self.timeouts();
                 self.policy.power_changed(now, &previous, &current);
             }
+            Event::Control(Request::Reload, reply) => {
+                self.begin_reload(reply, now);
+                return;
+            }
             Event::Control(request, reply) => {
                 let work = match request {
                     Request::Lock => Some(Work::Action(Action::Lock)),
@@ -786,12 +899,7 @@ impl Runtime {
                     return;
                 }
                 let result = self.control(request, now).await;
-                let status = self.status(now);
-                let _ = reply.send(Response {
-                    ok: result.is_ok(),
-                    message: result.unwrap_or_else(|e| e),
-                    status: Some(status),
-                });
+                self.reply(reply, result, now);
                 return;
             }
         }
@@ -936,6 +1044,7 @@ mod tests {
             pause: IdlePause::default(),
             inhibitors_observed_at: 0,
             pending: None,
+            reload: None,
             cycle: 0,
             wake_retry_at: 0,
             wake_requested: false,
@@ -948,6 +1057,22 @@ mod tests {
     async fn finish(r: &mut Runtime, now: u64) {
         let result = (&mut r.pending.as_mut().unwrap().task).await.unwrap();
         r.finished(result, now);
+    }
+    async fn reload(runtime: &mut Runtime, now: u64) -> Result<String, String> {
+        let (reply, response) = oneshot::channel();
+        runtime
+            .event(Event::Control(Request::Reload, reply), now)
+            .await;
+        if let Some(pending) = runtime.reload.as_mut() {
+            let loaded = (&mut pending.result).await.unwrap();
+            runtime.finish_reload(loaded, now);
+        }
+        let response = response.await.unwrap();
+        if response.ok {
+            Ok(response.message)
+        } else {
+            Err(response.message)
+        }
     }
     fn step_runtime(text: &str) -> Runtime {
         let mut r = runtime();
@@ -985,7 +1110,7 @@ mod tests {
         assert!(matches!(r.pending.as_ref().unwrap().work, Work::RunStep(0)));
         finish(&mut r, 3).await;
         assert_eq!(r.status(3).steps[0].state, StepState::Active);
-        let error = r.control(Request::Reload, 3).await.unwrap_err();
+        let error = reload(&mut r, 3).await.unwrap_err();
         assert!(error.contains("Restore the active idle steps"));
 
         r.event(Event::InputIdle(false), 4).await;
@@ -1235,6 +1360,82 @@ mod tests {
         assert!(!r.blanked);
         assert!(!r.status(1003).timers[0].completed);
     }
+    fn fixture_dir(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("vigil-{name}-{}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn input_restores_displays_after_a_command_partially_blanked_them() {
+        let dir = fixture_dir("partial-display");
+        let display = dir.join("display");
+        let command = |script: &str| {
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                script.into(),
+                "fixture".into(),
+                display.to_string_lossy().into_owned(),
+            ]
+        };
+        let mut r = runtime();
+        r.dry = false;
+        r.c.commands.display_off = command("printf off > \"$1\"; exit 1");
+        r.c.commands.display_on = command("printf on > \"$1\"");
+        r.tick(1000).await;
+        r.event(Event::InputIdle(false), 1001).await;
+        finish(&mut r, 1001).await;
+        assert!(r.blanked);
+        assert_eq!(std::fs::read_to_string(&display).unwrap(), "off");
+
+        r.tick(1001).await;
+        assert!(matches!(r.pending.as_ref().unwrap().work, Work::Wake));
+        finish(&mut r, 1002).await;
+        assert!(!r.blanked);
+        assert_eq!(std::fs::read_to_string(&display).unwrap(), "on");
+        assert!(!r.status(1002).timers[0].completed);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_restores_display_then_steps_in_reverse_order_after_a_failure() {
+        let dir = fixture_dir("shutdown-display-steps");
+        let path = dir.join("trace");
+        let mut r = step_runtime(&format!(
+            r##"
+            general {{
+                command "noop" "/bin/true"
+                locker "noop"
+                command "wake" "/bin/sh" "-c" #"echo wake >> "$1""# "fixture" {path:?}
+                command "first-run" "/bin/sh" "-c" #"echo first-run >> "$1""# "fixture" {path:?}
+                command "first-resume" "/bin/sh" "-c" #"echo first-resume >> "$1""# "fixture" {path:?}
+                command "second-run" "/bin/sh" "-c" #"echo second-run >> "$1"; exit 1"# "fixture" {path:?}
+                command "second-resume" "/bin/sh" "-c" #"echo second-resume >> "$1""# "fixture" {path:?}
+            }}
+            screen-off at="1s" {{ run "noop"; resume "wake"; }}
+            lock at="off"
+            suspend at="off" {{ run "noop"; }}
+            step "first" at="2s" {{ run "first-run"; resume "first-resume"; }}
+            step "second" at="3s" {{ run "second-run"; resume "second-resume"; }}
+            "##
+        ));
+        r.dry = false;
+        for now in [1, 2, 3] {
+            r.tick(now).await;
+            finish(&mut r, now).await;
+        }
+        assert_eq!(r.status(3).steps[1].state, StepState::RestorePending);
+        restore_session(&r.c, &r.steps, r.blanked).await;
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "first-run\nsecond-run\nwake\nsecond-resume\nfirst-resume\n"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[tokio::test]
     async fn continuous_input_disconnect_and_resume_reset_idle() {
         let mut r = runtime();
@@ -1398,7 +1599,7 @@ mod tests {
             format!("{TEST_ACTIONS_KDL}\nlock at=\"42s\""),
         )
         .unwrap();
-        r.control(Request::Reload, 2000).await.unwrap();
+        reload(&mut r, 2000).await.unwrap();
         assert_eq!(r.c.timeouts.lock_seconds, 42);
         assert!(r.status(2000).pause.is_some());
         r.event(Event::Sensors(0, vec![], BTreeMap::new()), 2001)
@@ -1408,17 +1609,17 @@ mod tests {
             .await;
         assert!(!r.health.contains_key("sensors"));
         std::fs::write(&r.config_file.path, "typo #true").unwrap();
-        assert!(r.control(Request::Reload, 2003).await.is_err());
+        assert!(reload(&mut r, 2003).await.is_err());
         assert_eq!(r.c.timeouts.lock_seconds, 42);
         assert!(r.explain(Action::Lock, 2003).contains("inhibited"));
         let without_locker = TEST_ACTIONS_KDL.replace("lock-unit \"vigil-test-lock.service\"", "");
         std::fs::write(&r.config_file.path, without_locker).unwrap();
-        let no_locker = r.control(Request::Reload, 2004).await.unwrap_err();
+        let no_locker = reload(&mut r, 2004).await.unwrap_err();
         assert!(no_locker.contains("locker"));
         assert_eq!(r.c.timeouts.lock_seconds, 42);
         assert!(r.status(2004).pause.is_some());
         std::fs::remove_file(&r.config_file.path).unwrap();
-        let no_file = r.control(Request::Reload, 2005).await.unwrap_err();
+        let no_file = reload(&mut r, 2005).await.unwrap_err();
         assert!(no_file.contains("configuration file not found"));
         assert!(no_file.contains(r.config_file.path.to_str().unwrap()));
         assert_eq!(r.c.timeouts.lock_seconds, 42);
@@ -1426,5 +1627,61 @@ mod tests {
         assert_eq!(r.revision, 1);
         assert_eq!(r.config_tx.borrow().0, 1);
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reload_rejects_oversized_and_nonregular_inputs_without_changing_config() {
+        let dir = fixture_dir("bounded-config");
+        let mut r = runtime();
+        r.config_file.path = dir.join("config.kdl");
+        let path = r.config_file.path.clone();
+        File::create(&path)
+            .unwrap()
+            .set_len(MAX_CONFIG_BYTES + 1)
+            .unwrap();
+        assert!(
+            reload(&mut r, 5)
+                .await
+                .unwrap_err()
+                .contains("exceeds 1 MiB")
+        );
+        std::fs::remove_file(&path).unwrap();
+        rustix::fs::mkfifoat(rustix::fs::CWD, &path, rustix::fs::Mode::RUSR).unwrap();
+        assert!(
+            timeout(Duration::from_secs(2), reload(&mut r, 6))
+                .await
+                .unwrap()
+                .unwrap_err()
+                .contains("regular file")
+        );
+        assert_eq!(r.revision, 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pending_reload_allows_control_and_rechecks_restore_ownership() {
+        let mut r = runtime();
+        let (loaded, result) = oneshot::channel();
+        let (reply, response) = oneshot::channel();
+        r.reload = Some(PendingReload { reply, result });
+
+        let (reply, duplicate) = oneshot::channel();
+        r.event(Event::Control(Request::Reload, reply), 1).await;
+        assert!(!duplicate.await.unwrap().ok);
+        let (reply, status) = oneshot::channel();
+        r.event(Event::Control(Request::Status, reply), 2).await;
+        assert!(status.await.unwrap().ok);
+
+        r.tick(1000).await;
+        finish(&mut r, 1001).await;
+        loaded
+            .send(Ok(Config::parse(TEST_ACTIONS_KDL).unwrap()))
+            .unwrap();
+        let parsed = (&mut r.reload.as_mut().unwrap().result).await.unwrap();
+        r.finish_reload(parsed, 1002);
+        let rejected = response.await.unwrap();
+        assert!(!rejected.ok);
+        assert!(rejected.message.contains("wake displays"));
+        assert_eq!(r.revision, 0);
     }
 }

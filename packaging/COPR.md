@@ -1,8 +1,8 @@
 # COPR publishing
 
-When Release Please creates a GitHub release, the workflow automatically queues
-an RPM build from the release's `vX.Y.Z` tag. It checks that the tag and package
-versions agree before submitting the build.
+When Release Please creates a GitHub release, the workflow checks that the
+`vX.Y.Z` tag points to a commit on `main` and agrees with the package versions.
+It submits the verified commit to COPR.
 [COPR workflow](../.github/workflows/copr.yml)
 
 ## Configure publishing

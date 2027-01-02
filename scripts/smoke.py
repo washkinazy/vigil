@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
     assert subprocess.run([vigild, "--check-config"], env=env, capture_output=True).returncode != 0
     config.unlink()
     for line, message in (
-        ('    locker "visor-lock"\n', "locker"),
+        ('    locker "waytumbler-lock"\n', "locker"),
         ('    run "monitors-off"\n', "screen-off"),
         ('    resume "monitors-on"\n', "screen-off"),
         ('    run "sleep"\n', "suspend"),
