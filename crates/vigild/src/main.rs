@@ -1,4 +1,5 @@
 mod actions;
+mod display;
 mod idle_hint;
 mod logind;
 mod observers;
@@ -333,6 +334,13 @@ struct ConfigFile {
 }
 
 impl ConfigFile {
+    fn load_for_session(&self) -> Result<Config, String> {
+        let mut config = self.load()?;
+        display::configure(&mut config)
+            .map_err(|error| format!("{}: {error}", self.path.display()))?;
+        Ok(config)
+    }
+
     fn load(&self) -> Result<Config, String> {
         use rustix::fs::{Mode, OFlags, open};
 
@@ -513,11 +521,12 @@ async fn start() -> Result<(), String> {
     let config_file = ConfigFile {
         path: config_path_arg.unwrap_or_else(config_path),
     };
-    let c = config_file.load()?;
     if check {
+        config_file.load()?;
         println!("Configuration valid: {}", config_file.path.display());
         return Ok(());
     }
+    let c = config_file.load_for_session()?;
     let path = match socket {
         Some(p) => p,
         None => socket_path()?,
@@ -740,7 +749,7 @@ impl Runtime {
         match std::thread::Builder::new()
             .name("vigil-config".into())
             .spawn(move || {
-                let _ = loaded.send(file.load());
+                let _ = loaded.send(file.load_for_session());
             }) {
             Ok(_) => self.reload = Some(PendingReload { reply, result }),
             Err(error) => self.reply(

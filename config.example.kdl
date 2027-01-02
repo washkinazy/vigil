@@ -8,8 +8,6 @@ general {
     // Opt in only if Vigil should own logind IdleHint, which can trigger IdleAction.
     idle-hint "off"
 
-    command "monitors-off" "niri" "msg" "action" "power-off-monitors"
-    command "monitors-on" "niri" "msg" "action" "power-on-monitors"
     command "sleep" "systemctl" "suspend"
 
     // Optional dim commands. Replace intel_backlight with your backlight name.
@@ -24,10 +22,8 @@ general {
 //     resume "restore-display"
 // }
 
-screen-off at="15m" {
-    run "monitors-off"
-    resume "monitors-on"
-}
+// Uses the current Niri, Umbriel, or Hyprland session's display power commands.
+screen-off at="15m"
 lock at="20m"
 suspend at="30m" {
     run "sleep"
