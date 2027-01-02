@@ -4,8 +4,8 @@
 
 Vigil reads KDL v2 from `${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl`.
 Start with the [example config](../config.example.kdl) or add blocks to your current
-file. Select a locker, an off and on command for monitor power, and a suspend
-command. Optional settings have defaults.
+file. Select a locker and a suspend command. Vigil can select display power
+commands for your compositor.
 
 Use quoted whole numbers for durations, such as `"30s"`, `"5m"`, or `"1h"`.
 
@@ -23,34 +23,72 @@ Use `vigilctl status` to check timers, step state, and backend warnings.
 
 ### Start with a complete config
 
-This configuration calls Waytumbler to lock, uses Niri commands for monitor
-power, and asks systemd to suspend. Use the absolute path to `waytumbler` if the
-systemd user service's `PATH` does not include your installation directory.
+This configuration calls Waytumbler to lock, selects display power commands
+for the current compositor, and asks systemd to suspend. Use the absolute path
+to `waytumbler` if the systemd user service's `PATH` does not include your
+installation directory.
 
 ```kdl
 general {
     command "waytumbler-lock" "waytumbler" "lock"
-    command "monitors-off" "niri" "msg" "action" "power-off-monitors"
-    command "monitors-on" "niri" "msg" "action" "power-on-monitors"
     command "sleep" "systemctl" "suspend"
     locker "waytumbler-lock"
 }
 
-screen-off at="15m" {
-    run "monitors-off"
-    resume "monitors-on"
-}
+screen-off at="15m"
 lock at="20m"
 suspend at="30m" {
     run "sleep"
 }
 ```
 
+### Display power
+
+With `screen-off at="15m"`, Vigil finds the IPC endpoint that matches the
+current `WAYLAND_DISPLAY` at startup and after a configuration reload. It uses
+the corresponding compositor command for each display power action.
+
+| Compositor | Command used | Session environment |
+| --- | --- | --- |
+| Niri | `niri msg action power-off-monitors` or `power-on-monitors` | `WAYLAND_DISPLAY` and `NIRI_SOCKET` |
+| Umbriel 1.1 | `umbriel msg dpms-off` or `dpms-on` | `WAYLAND_DISPLAY` and the default IPC socket, or a matching `UMBRIEL_SOCKET` |
+| Hyprland 0.57 (Lua) | `hyprctl dispatch` with the DPMS dispatcher | `WAYLAND_DISPLAY` and `HYPRLAND_INSTANCE_SIGNATURE` |
+
+When running `vigil.service`, import the listed variables into the systemd user
+manager from the graphical session before starting the service. For example,
+in Hyprland run `systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE`.
+`vigild --check-config` validates the file without a live compositor.
+At startup and reload, automatic mode requires a matching compositor endpoint.
+
+If you already have `run` and `resume` commands, Vigil continues to use that
+pair. To switch to automatic mode, remove both references from `screen-off`.
+For a custom setup or another compositor, define both commands in `general`
+and reference them in `screen-off`. For example, to control only `DP-1` in Umbriel,
+add these commands to your existing `general` block.
+
+```kdl
+command "monitors-off" "umbriel" "msg" "dpms-off" "DP-1"
+command "monitors-on" "umbriel" "msg" "dpms-on" "DP-1"
+```
+
+Then use both references in your timer.
+
+```kdl
+screen-off at="15m" {
+    run "monitors-off"
+    resume "monitors-on"
+}
+```
+
+When migrating from another idle manager, remove its overlapping display power,
+lock, and suspend hooks before starting Vigil. Fullscreen detection through
+compositor IPC is a separate option for Niri.
+
 ### Built-in actions
 
 | Top-level block | Example `at` | Settings |
 | --- | --- | --- |
-| `screen-off` | `"15m"` | Required `run` and `resume` command references for monitor power |
+| `screen-off` | `"15m"` | Automatic by default. Set both `run` and `resume` to override |
 | `lock` | `"20m"` | The locker is selected in `general` |
 | `suspend` | `"30m"` | Required `run` command reference for suspension |
 
@@ -61,8 +99,7 @@ Explicit lock and suspend commands bypass activity inhibition. Vigil confirms
 the lock before initiating suspend, even when the automatic lock timer is
 disabled. When another service requests sleep through logind, Vigil attempts
 to lock during logind's delay window. Sleep can proceed if that attempt fails.
-Keep the commands configured when a timer is disabled so manual lock, wake,
-and suspend can still work.
+Disabling a timer keeps manual lock, wake, and suspend available.
 
 ### Choose a locker
 

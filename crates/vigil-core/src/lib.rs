@@ -172,16 +172,17 @@ impl Config {
                 return Err(format!("duplicate step `{}`", step.name));
             }
         }
-        for (setting, argv) in [
-            ("`screen-off` `run`", &self.commands.display_off),
-            ("`screen-off` `resume`", &self.commands.display_on),
-            ("`suspend` `run`", &self.commands.suspend),
-        ] {
-            if argv.first().is_none_or(String::is_empty) {
-                return Err(format!(
-                    "{setting} must reference a command defined in `general`"
-                ));
-            }
+        let display_off = &self.commands.display_off;
+        let display_on = &self.commands.display_on;
+        if display_off.is_empty() != display_on.is_empty()
+            || [display_off, display_on]
+                .into_iter()
+                .any(|argv| argv.first().is_some_and(String::is_empty))
+        {
+            return Err("`screen-off` must set both `run` and `resume` or omit both for automatic display power".into());
+        }
+        if self.commands.suspend.first().is_none_or(String::is_empty) {
+            return Err("`suspend` `run` must reference a command defined in `general`".into());
         }
         let step_commands = self
             .steps

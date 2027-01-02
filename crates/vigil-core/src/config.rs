@@ -406,12 +406,21 @@ mod tests {
     }
 
     #[test]
-    fn requires_display_and_suspend_commands_even_when_their_timers_are_off() {
+    fn accepts_automatic_display_or_an_explicit_pair_and_requires_suspend_command() {
+        let automatic = Config::parse(&format!(
+            "{EXPLICIT_GENERAL}screen-off at=\"off\"\n{SUSPEND_COMMAND}"
+        ))
+        .unwrap();
+        assert!(automatic.commands.display_off.is_empty());
+        assert!(automatic.commands.display_on.is_empty());
         for (actions, expected) in [
-            ("screen-off at=\"off\"", "`screen-off` `run`"),
             (
                 r#"screen-off at="off" { run "test-action"; }"#,
-                "`screen-off` `resume`",
+                "`screen-off` must set both",
+            ),
+            (
+                r#"screen-off at="off" { resume "test-action"; }"#,
+                "`screen-off` must set both",
             ),
             (DISPLAY_COMMANDS, "`suspend` `run`"),
         ] {

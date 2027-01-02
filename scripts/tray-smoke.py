@@ -27,7 +27,15 @@ def wait_for(check):
 with tempfile.TemporaryDirectory(prefix="vigil-tray-") as directory:
     path = Path(directory)
     socket = path / "control.sock"
-    args = [str(root / "target/debug/vigild"), "--dry-run", "--socket", str(socket), "--config", str(root / "config.example.kdl")]
+    config = path / "config.kdl"
+    config.write_text('''general {
+    command "noop" "true"
+    locker "noop"
+}
+screen-off at="15m" { run "noop"; resume "noop"; }
+suspend at="30m" { run "noop"; }
+''')
+    args = [str(root / "target/debug/vigild"), "--dry-run", "--socket", str(socket), "--config", str(config)]
     ctl = [str(root / "target/debug/vigilctl"), "--socket", str(socket)]
     tray_executable = path / "vigilctl"
     shutil.copy2(ctl[0], tray_executable)

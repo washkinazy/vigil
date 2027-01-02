@@ -35,20 +35,27 @@ v2. Default playback and recording detection uses `pw-dump` from Fedora's
 | Compositor tested | Idle tracking | Optional fullscreen inhibition |
 | --- | --- | --- |
 | Niri 26.04 | `ext-idle-notify` v2 | Niri IPC via `NIRI_SOCKET` with `fullscreen "geometry"` |
+| Umbriel 1.1.0 | `ext-idle-notify` v2 | Niri only |
+| Hyprland 0.57.2 | `ext-idle-notify` v2 | Niri only |
 
 A Niri dry run verified connections to the Wayland idle and Niri fullscreen IPC
-observers. Fullscreen inhibition is disabled by default.
+observers. Isolated sessions verified automatic display command selection on all
+three compositors. On Umbriel and Hyprland, application idle inhibitors blocked
+the display timer in a dry run, and virtual outputs powered off and back on.
+Fullscreen inhibition is disabled by default.
 [Activity settings](docs/configuration.md#activity-and-inhibition)
 
 ## Configure and start
 
 Copy [config.example.kdl](config.example.kdl) to
-`${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl`. Select a locker and set
-commands for monitor power and suspend. The example uses Waytumbler, Niri monitor
-commands, and `systemctl suspend`. [Configuration guide](docs/configuration.md)
+`${XDG_CONFIG_HOME:-$HOME/.config}/vigil/config.kdl`. The example uses
+Waytumbler, automatically selects display power for Niri, Umbriel, or Hyprland,
+and uses `systemctl suspend`. See the [configuration guide](docs/configuration.md)
+for locker options and custom commands.
 
 Validate the file before starting Vigil. The session must import
-`WAYLAND_DISPLAY` into systemd's user environment. When switching idle
+`WAYLAND_DISPLAY` and its [compositor IPC variables](docs/configuration.md#display-power)
+into systemd's user environment. When switching idle
 managers, stop the previous service and any separate audio inhibitor before
 starting Vigil.
 [Niri session setup](https://niri-wm.github.io/niri/Getting-Started.html)

@@ -40,14 +40,15 @@ with tempfile.TemporaryDirectory(prefix="vigil-smoke-", dir=os.environ["XDG_RUNT
     config.unlink()
     for line, message in (
         ('    locker "waytumbler-lock"\n', "locker"),
-        ('    run "monitors-off"\n', "screen-off"),
-        ('    resume "monitors-on"\n', "screen-off"),
         ('    run "sleep"\n', "suspend"),
     ):
         assert line in example
         config.write_text(example.replace(line, "", 1))
         result = subprocess.run([vigild, "--check-config"], env=env, capture_output=True, text=True)
         assert result.returncode != 0 and message in result.stderr
+    config.write_text(example.replace('screen-off at="15m"', 'screen-off at="15m" { run "sleep"; }'))
+    result = subprocess.run([vigild, "--check-config"], env=env, capture_output=True, text=True)
+    assert result.returncode != 0 and "must set both" in result.stderr
     config.write_text(example)
     daemon = subprocess.Popen([vigild, "--dry-run", "--socket", str(socket)], env=env)
     ctl = [str(root / "target/debug/vigilctl"), "--socket", str(socket)]
