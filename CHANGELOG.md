@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.3](https://github.com/washkinazy/vigil/compare/v0.14.2...v0.14.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* make MPRIS lock inhibition opt-in and address Vigil audit findings ([#70](https://github.com/washkinazy/vigil/issues/70)) ([6da0828](https://github.com/washkinazy/vigil/commit/6da082861883d6dd9ee7f646361d5e19b9256a9a))
+
 ## [0.14.2](https://github.com/washkinazy/vigil/compare/v0.14.1...v0.14.2) (2027-01-01)
 
 
